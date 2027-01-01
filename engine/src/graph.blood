@@ -1,0 +1,154 @@
+namespace bloodverse
+
+@derive(std.Eq, std.Show)
+pub enum EngineError { Usage { message: str }, BadInput { message: str }, UnknownNode { id: str } }
+
+fn file_id(path: str) -> str { "file:$path" }
+
+fn parent_id(parent: str) -> Option<str> {
+    if parent.is_empty() { .None } else { .Some("folder:$parent") }
+}
+
+fn parent_of(path: str) -> str {
+    path[0..std.text.rfind(path, "/") ?? 0].clone()
+}
+
+fn name_of(path: str) -> str {
+    try { path[std.text.rfind(path, "/")? + 1..path.len()].clone() } catch { NotFound => path.clone() }
+}
+
+fn require_path(path: str) fails { EngineError } {
+    if !is_safe_path(path) || is_hidden_path(path) { fail .BadInput { message: "unsafe or hidden path in request" } }
+}
+
+fn edge_order(a: Edge, b: Edge) -> Ordering {
+    let first = std.text.cmp(a.id, b.id)
+    if first != .Equal { return first }
+    let second = a.evidence.line.cmp(b.evidence.line)
+    if second != .Equal { return second }
+    std.text.cmp(a.evidence.specifier, b.evidence.specifier)
+}
+
+fn loose_order(a: LooseImport, b: LooseImport) -> Ordering {
+    let first = std.text.cmp(a.source, b.source)
+    if first != .Equal { return first }
+    let second = a.line.cmp(b.line)
+    if second != .Equal { return second }
+    std.text.cmp(a.specifier, b.specifier)
+}
+
+/// Sorted edges with one per importer, imported file and form: the earliest line is the evidence.
+fn unique_edges(move edges: Vec<Edge>) -> Vec<Edge> {
+    edges.sort_by({ (a: Edge, b: Edge) -> Ordering => edge_order(a, b) })
+    let out: Vec<Edge> = []
+    let last = ""
+    for e in move edges {
+        if e.id != last {
+            last = e.id.clone()
+            out.push(e)
+        }
+    }
+    out
+}
+
+/// Joins an inventory with adapter and Git facts into one validated, sorted graph.
+pub fn build_graph(req: GraphRequest) -> Graph fails { EngineError } {
+    if req.schemaVersion != SCHEMA_VERSION || req.inventory.schemaVersion != SCHEMA_VERSION {
+        fail .BadInput { message: "unsupported schemaVersion" }
+    }
+    let folders: Set<str> = Set.new()
+    let nodes: Vec<Node> = []
+    for path in req.inventory.folders {
+        require_path(path)?
+        if !folders.insert(path.clone()) { fail .BadInput { message: "duplicate folder in inventory" } }
+    }
+    for path in req.inventory.folders {
+        let parent = parent_of(path)
+        if !parent.is_empty() && !folders.contains(parent) { fail .BadInput { message: "folder without its parent" } }
+        nodes.push(Node {
+            id: "folder:$path", kind: "folder", path: path.clone(), name: name_of(path), parentId: parent_id(parent),
+        })
+    }
+    let facts: Map<str, u64> = Map.new()
+    for i in 0..req.facts.len() {
+        if facts.contains(req.facts[i].path) { fail .BadInput { message: "duplicate facts for one file" } }
+        facts.insert(req.facts[i].path.clone(), i)
+    }
+    let git: Map<str, str> = Map.new()
+    for g in req.git { git.insert(g.path.clone(), g.status.clone()) }
+
+    let files: Set<str> = Set.new()
+    for f in req.inventory.files {
+        require_path(f.path)?
+        if !files.insert(f.path.clone()) { fail .BadInput { message: "duplicate file in inventory" } }
+        let parent = parent_of(f.path)
+        if !parent.is_empty() && !folders.contains(parent) { fail .BadInput { message: "file without its folder" } }
+        let n = Node {
+            id: file_id(f.path), kind: "file", path: f.path.clone(), name: name_of(f.path), parentId: parent_id(parent),
+            language: .Some(f.language.clone()), loc: f.loc, bytes: .Some(f.bytes), content: .Some(f.content.clone()),
+            analysis: .Some("basic"),
+        }
+        if req.gitState == "ok" { n.gitStatus = .Some(git.get(f.path) ?? "clean") }
+        if facts.lookup(f.path) is .Some(i) {
+            n.analysis = .Some(req.facts[i].analysis.clone())
+            n.analysisReason = req.facts[i].reason.clone()
+            n.symbols = req.facts[i].symbols.clone()
+        }
+        nodes.push(n)
+    }
+
+    let edges: Vec<Edge> = []
+    let loose: Vec<LooseImport> = []
+    let diagnostics: Vec<Diagnostic> = []
+    let external: u64 = 0
+    let unresolved: u64 = 0
+    for f in req.facts {
+        if !files.contains(f.path) { fail .BadInput { message: "facts for a file outside the inventory" } }
+        for d in f.diagnostics {
+            if d.path != f.path { fail .BadInput { message: "diagnostic for another file" } }
+            diagnostics.push(d.clone())
+        }
+        let source = file_id(f.path)
+        for m in f.imports {
+            let target = m.target.clone() ?? ""
+            if m.outcome == "resolved" && files.contains(target) {
+                edges.push(Edge {
+                    id: "${m.form}:${f.path}->$target", source: source.clone(), target: file_id(target), kind: "imports",
+                    evidence: Evidence { line: m.line, specifier: m.specifier.clone(), form: m.form.clone() },
+                    confidence: "resolved-static",
+                })
+                continue
+            }
+            // A "resolved" target that is not a scanned file is never trusted as an edge.
+            let outcome = if m.outcome == "resolved" { "unresolved" } else { m.outcome.clone() }
+            if outcome == "external" { external += 1 } else { unresolved += 1 }
+            loose.push(LooseImport {
+                source: source.clone(), specifier: m.specifier.clone(), line: m.line, form: m.form.clone(), outcome,
+            })
+        }
+    }
+    edges = unique_edges(move edges)
+    loose.sort_by({ (a: LooseImport, b: LooseImport) -> Ordering => loose_order(a, b) })
+    nodes.sort_by({ (a: Node, b: Node) -> Ordering => std.text.cmp(a.id, b.id) })
+    diagnostics.sort_by({ (a: Diagnostic, b: Diagnostic) -> Ordering => std.text.cmp(a.path, b.path) })
+
+    let deleted: Vec<str> = []
+    for g in req.git {
+        if g.status == "deleted" && is_safe_path(g.path) && !is_hidden_path(g.path) && !files.contains(g.path) {
+            deleted.push(g.path.clone())
+        }
+    }
+    deleted.sort()
+    let sk = req.inventory.skipped
+    Graph {
+        schemaVersion: SCHEMA_VERSION,
+        revision: req.revision,
+        project: Project { name: req.projectName.clone(), engineVersion: ENGINE_VERSION, gitState: req.gitState.clone() },
+        stats: Stats {
+            files: files.len(), folders: folders.len(), edges: edges.len(),
+            skipped: sk.ignored + sk.excluded + sk.denied + sk.links + sk.special,
+            skippedBy: sk, externalImports: external, unresolvedImports: unresolved, truncated: req.inventory.truncated,
+        },
+        nodes, edges, looseImports: loose, deletedPaths: deleted, diagnostics, notes: req.inventory.notes.clone(),
+    }
+}

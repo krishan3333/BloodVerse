@@ -1,0 +1,50 @@
+namespace bloodverse
+
+/// Files that reach `node_id` through imports, nearest first. Each file appears once, so import
+/// cycles end. This is possible impact from static imports, not proof of runtime behaviour.
+pub fn impact(req: ImpactRequest) -> Impact fails { EngineError } {
+    if req.graph.schemaVersion != SCHEMA_VERSION { fail .BadInput { message: "unsupported schemaVersion" } }
+    let index: Map<str, u64> = Map.new()
+    let importers: Vec<Vec<u64>> = []
+    for n in req.graph.nodes {
+        if n.kind != "file" { continue }
+        index.insert(n.id.clone(), importers.len())
+        importers.push([])
+    }
+    let .Some(start) = index.lookup(req.nodeId) else { fail .UnknownNode { id: req.nodeId.clone() } }
+    let ids: Vec<str> = [n.id.clone() for n in req.graph.nodes if n.kind == "file"]
+    for e in req.graph.edges {
+        let .Some(a) = index.lookup(e.source) else { fail .BadInput { message: "edge from an unknown file" } }
+        let .Some(b) = index.lookup(e.target) else { fail .BadInput { message: "edge to an unknown file" } }
+        importers[b].push(a)
+    }
+    let seen: Vec<bool> = Vec.filled(ids.len(), false)
+    seen[start] = true
+    let items: Vec<ImpactItem> = []
+    let frontier: Vec<u64> = [start]
+    let depth: u64 = 0
+    let direct: u64 = 0
+    while !frontier.is_empty() {
+        depth += 1
+        let next: Vec<u64> = []
+        for at in frontier {
+            for who in importers[at] {
+                if seen[who] { continue }
+                seen[who] = true
+                next.push(who)
+                items.push(ImpactItem { id: ids[who].clone(), depth, via: ids[at].clone() })
+            }
+        }
+        if depth == 1 { direct = next.len() }
+        next.sort_by({ (a: u64, b: u64) -> Ordering => std.text.cmp(ids[a], ids[b]) })
+        frontier = move next
+    }
+    items.sort_by({ (a: ImpactItem, b: ImpactItem) -> Ordering =>
+        let by_depth = a.depth.cmp(b.depth)
+        if by_depth != .Equal { by_depth } else { std.text.cmp(a.id, b.id) }
+    })
+    Impact {
+        schemaVersion: SCHEMA_VERSION, revision: req.graph.revision, nodeId: req.nodeId.clone(),
+        direct, transitive: items.len() - direct, items,
+    }
+}

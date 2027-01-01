@@ -1,0 +1,202 @@
+namespace bloodverse
+
+// Wire types of protocol version 1. packages/protocol holds the matching TypeScript validators.
+
+pub const SCHEMA_VERSION: u64 = 1
+pub const ENGINE_VERSION: str = "0.1.0"
+
+@derive(std.Json, std.Eq)
+pub struct FileEntry {
+    pub path: str,
+    pub name: str,
+    pub parent: str,
+    pub language: str,
+    pub bytes: u64,
+    /// Line count, or null when the content was not read as text.
+    pub loc: Option<u64> = .None,
+    /// `text`, `binary`, `large` or `unreadable`.
+    pub content: str,
+    /// Changes whenever the content does. Not a security hash.
+    pub fingerprint: str,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct SkipCounts {
+    pub ignored: u64 = 0,
+    pub excluded: u64 = 0,
+    pub denied: u64 = 0,
+    pub links: u64 = 0,
+    pub special: u64 = 0,
+    pub errors: u64 = 0,
+}
+
+/// A problem with one path. Denied names never appear here, only in `SkipCounts.denied`.
+@derive(std.Json, std.Eq)
+pub struct ScanNote { pub path: str, pub reason: str }
+
+@derive(std.Json, std.Eq)
+pub struct Inventory {
+    pub schemaVersion: u64,
+    pub engineVersion: str,
+    pub files: Vec<FileEntry>,
+    pub folders: Vec<str>,
+    pub skipped: SkipCounts,
+    pub notes: Vec<ScanNote>,
+    pub truncated: bool,
+}
+
+@derive(std.Json, std.Eq)
+pub struct SymbolFact {
+    pub name: str,
+    pub kind: str,
+    /// 1-based inclusive lines, or null when the tool reports none (the Blood compiler map).
+    pub startLine: Option<u64> = .None,
+    pub endLine: Option<u64> = .None,
+}
+
+@derive(std.Json, std.Eq)
+pub struct ImportFact {
+    pub specifier: str,
+    pub line: u64,
+    /// `import`, `reexport`, `dynamic` or `require`.
+    pub form: str,
+    /// `resolved`, `external`, `unresolved` or `nonliteral`.
+    pub outcome: str,
+    /// Root-relative path, only with `resolved`.
+    pub target: Option<str> = .None,
+}
+
+@derive(std.Json, std.Eq)
+pub struct Diagnostic {
+    pub path: str,
+    pub line: Option<u64> = .None,
+    pub severity: str,
+    pub source: str,
+    pub message: str,
+}
+
+@derive(std.Json, std.Eq)
+pub struct FileFacts {
+    pub path: str,
+    /// `outline-imports`, `outline` or `basic`.
+    pub analysis: str,
+    pub reason: Option<str> = .None,
+    pub symbols: Vec<SymbolFact>,
+    pub imports: Vec<ImportFact>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+@derive(std.Json, std.Eq)
+pub struct GitFact { pub path: str, pub status: str }
+
+@derive(std.Json, std.Eq)
+pub struct GraphRequest {
+    pub schemaVersion: u64,
+    pub revision: u64,
+    pub projectName: str,
+    pub gitState: str,
+    pub inventory: Inventory,
+    pub facts: Vec<FileFacts>,
+    pub git: Vec<GitFact>,
+}
+
+@derive(std.Json, std.Eq)
+pub struct Project { pub name: str, pub engineVersion: str, pub gitState: str }
+
+@derive(std.Json, std.Eq)
+pub struct Node {
+    pub id: str,
+    pub kind: str,
+    pub path: str,
+    pub name: str,
+    pub parentId: Option<str> = .None,
+    @std.Json(omit_empty) pub language: Option<str> = .None,
+    @std.Json(omit_empty) pub loc: Option<u64> = .None,
+    @std.Json(omit_empty) pub bytes: Option<u64> = .None,
+    @std.Json(omit_empty) pub content: Option<str> = .None,
+    @std.Json(omit_empty) pub analysis: Option<str> = .None,
+    @std.Json(omit_empty) pub analysisReason: Option<str> = .None,
+    @std.Json(omit_empty) pub gitStatus: Option<str> = .None,
+    @std.Json(omit_empty) pub symbols: Vec<SymbolFact> = [],
+}
+
+@derive(std.Json, std.Eq)
+pub struct Evidence { pub line: u64, pub specifier: str, pub form: str }
+
+@derive(std.Json, std.Eq)
+pub struct Edge {
+    pub id: str,
+    @std.Json(rename: "from") pub source: str,
+    @std.Json(rename: "to") pub target: str,
+    pub kind: str,
+    pub evidence: Evidence,
+    pub confidence: str,
+}
+
+/// An import that is not an edge: a package outside the scan, or one nothing could resolve.
+@derive(std.Json, std.Eq)
+pub struct LooseImport {
+    @std.Json(rename: "from") pub source: str,
+    pub specifier: str,
+    pub line: u64,
+    pub form: str,
+    pub outcome: str,
+}
+
+@derive(std.Json, std.Eq)
+pub struct Stats {
+    pub files: u64,
+    pub folders: u64,
+    pub edges: u64,
+    pub skipped: u64,
+    pub skippedBy: SkipCounts,
+    pub externalImports: u64,
+    pub unresolvedImports: u64,
+    pub truncated: bool,
+}
+
+@derive(std.Json, std.Eq)
+pub struct Graph {
+    pub schemaVersion: u64,
+    pub revision: u64,
+    pub project: Project,
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+    pub looseImports: Vec<LooseImport>,
+    pub deletedPaths: Vec<str>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub notes: Vec<ScanNote>,
+    pub stats: Stats,
+}
+
+// The impact request reads only the graph fields it needs; decode skips the rest.
+@derive(std.Json, std.Eq)
+pub struct NodeRef { pub id: str, pub kind: str }
+
+@derive(std.Json, std.Eq)
+pub struct EdgeRef {
+    @std.Json(rename: "from") pub source: str,
+    @std.Json(rename: "to") pub target: str,
+}
+
+@derive(std.Json, std.Eq)
+pub struct GraphRef { pub schemaVersion: u64, pub revision: u64, pub nodes: Vec<NodeRef>, pub edges: Vec<EdgeRef> }
+
+@derive(std.Json, std.Eq)
+pub struct ImpactRequest { pub nodeId: str, pub graph: GraphRef }
+
+@derive(std.Json, std.Eq)
+pub struct ImpactItem { pub id: str, pub depth: u64, pub via: str }
+
+@derive(std.Json, std.Eq)
+pub struct Impact {
+    pub schemaVersion: u64,
+    pub revision: u64,
+    pub nodeId: str,
+    pub direct: u64,
+    pub transitive: u64,
+    pub items: Vec<ImpactItem>,
+}
+
+@derive(std.Json, std.Eq)
+pub struct PolicyInfo { pub schemaVersion: u64, pub engineVersion: str, pub excludedFolders: Vec<str> }

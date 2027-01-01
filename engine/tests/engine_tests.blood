@@ -1,0 +1,205 @@
+namespace bloodverse
+
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, text)?
+}
+
+fn paths(inv: Inventory) -> Vec<str> { [f.path.clone() for f in inv.files] }
+
+test "line counting" {
+    assert count_lines("") == 0
+    assert count_lines("a") == 1
+    assert count_lines("a\n") == 1
+    assert count_lines("a\nb") == 2
+    assert count_lines("\n\n") == 2
+}
+
+test "binary detection" {
+    assert !looks_binary("plain text")
+    let data: Vec<u8> = [65, 0, 66]
+    assert looks_binary(data)
+    assert !looks_binary("")
+}
+
+test "languages" {
+    assert detect_language("a.ts") == "typescript"
+    assert detect_language("a.d.ts") == "typescript"
+    assert detect_language("A.TSX") == "typescript"
+    assert detect_language("a.mjs") == "javascript"
+    assert detect_language("x.blood") == "blood"
+    assert detect_language("x.py") == "python"
+    assert detect_language("Dockerfile") == "dockerfile"
+    assert detect_language("LICENSE") == "unknown"
+}
+
+test "secret names are denied and ordinary source is not" {
+    for name in [".env", ".ENV", ".env.local", ".env.example", "prod.env", "server.pem", "id_rsa", "id_ed25519.pub", ".npmrc", "service-account-prod.json"] {
+        assert is_denied_file(name)
+    }
+    for name in ["env.ts", "environment.ts", "keys.ts", "service-account.ts", "client_secret.py", "README.md"] {
+        assert !is_denied_file(name)
+    }
+    assert is_denied_folder(".SSH")
+    assert is_excluded_folder("Node_Modules")
+}
+
+test "path safety" {
+    for ok in ["a", "a/b.ts", "dir with space/ü.ts", "a..b/c", ".github/x.yml"] { assert is_safe_path(ok) }
+    for bad in ["", "/a", "a/", "a//b", "../a", "a/../b", "./a", "C:/a", "a\\b", "a:stream"] { assert !is_safe_path(bad) }
+    assert is_hidden_path("a/.env")
+    assert is_hidden_path(".ssh/config")
+    assert is_hidden_path("node_modules/x/index.js")
+    assert !is_hidden_path("src/build.ts")
+}
+
+test "scan applies excludes, secrets, nested ignore rules and sorts" {
+    provide { std.sys.MemFs } {
+        for d in ["/r/src/gen", "/r/node_modules/p", "/r/logs", "/r/pkg/sub"] { std.sys.Fs.make_dir_all(d)? }
+        put("/r/.gitignore", "logs/\n*.log\n!keep.log\n")?
+        put("/r/b.ts", "1\n2\n")?
+        put("/r/a.ts", "1")?
+        put("/r/x.log", "no")?
+        put("/r/keep.log", "yes")?
+        put("/r/.env", "SECRET=1")?
+        put("/r/logs/l.ts", "no")?
+        put("/r/node_modules/p/i.js", "no")?
+        put("/r/src/gen/g.ts", "no")?
+        put("/r/src/.gitignore", "/gen\n")?
+        put("/r/pkg/.gitignore", "only-here.txt\n")?
+        put("/r/pkg/sub/only-here.txt", "no")?
+        put("/r/only-here.txt", "yes")?
+        let inv = scan("/r", Limits {}, false)?
+        std.test.assert_eq("paths", std.text.join(paths(inv), " "), ".gitignore a.ts b.ts keep.log only-here.txt pkg/.gitignore src/.gitignore")
+        std.test.assert_eq("folders", std.text.join(inv.folders, " "), "pkg pkg/sub src")
+        assert inv.skipped.denied == 1
+        assert inv.skipped.excluded == 1
+        assert inv.skipped.ignored == 4
+        assert inv.notes.is_empty()
+        assert !std.json.encode(inv).contains(".env")
+        assert std.json.encode(inv) == std.json.encode(scan("/r", Limits {}, false)?)
+    }
+}
+
+test "scan limits" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/r")?
+        put("/r/a.ts", "12345678901")?
+        put("/r/b.ts", "1")?
+        put("/r/c.ts", "1")?
+        let inv = scan("/r", Limits { max_files: 2, max_file_bytes: 10 }, false)?
+        assert inv.truncated
+        assert inv.files.len() == 2
+        assert inv.files[0].content == "large"
+        assert inv.files[0].loc.is_none()
+        assert inv.files[1].loc == Option.Some(1u64)
+    }
+}
+
+test "empty folder" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/r")?
+        let inv = scan("/r", Limits {}, false)?
+        assert inv.files.is_empty() && inv.folders.is_empty() && !inv.truncated
+    }
+}
+
+test "scan root must be a folder" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/r")?
+        put("/r/a", "x")?
+        let failed = try { let _ = scan("/r/a", Limits {}, false)?; false } catch { std.sys.IoError { .. } => true }
+        assert failed
+    }
+}
+
+fn file(path: str) -> FileEntry {
+    FileEntry {
+        path: path.clone(), name: path.clone(), parent: "", language: "typescript", bytes: 1, loc: .Some(1),
+        content: "text", fingerprint: "x",
+    }
+}
+
+fn imports(path: str, targets: Vec<str>) -> FileFacts {
+    FileFacts {
+        path: path.clone(), analysis: "outline-imports", symbols: [], diagnostics: [],
+        imports: [ImportFact { specifier: "./$t", line: 1, form: "import", outcome: "resolved", target: .Some(t.clone()) } for t in targets],
+    }
+}
+
+fn request(names: Vec<str>, move facts: Vec<FileFacts>) -> GraphRequest {
+    GraphRequest {
+        schemaVersion: 1, revision: 7, projectName: "t", gitState: "ok",
+        inventory: Inventory {
+            schemaVersion: 1, engineVersion: "t", files: [file(n) for n in names], folders: [], skipped: SkipCounts {},
+            notes: [], truncated: false,
+        },
+        facts, git: [GitFact { path: "a.ts", status: "modified" }],
+    }
+}
+
+fn impact_of(g: Graph, id: str) -> Impact fails { EngineError, std.json.Bad } {
+    impact(ImpactRequest { nodeId: id.clone(), graph: std.json.decode<GraphRef>(std.json.encode(g))? })?
+}
+
+test "graph links, deduplicates and reports git status" {
+    let g = build_graph(request(["a.ts", "b.ts"], [imports("a.ts", ["b.ts", "b.ts"])]))?
+    assert g.edges.len() == 1
+    assert g.edges[0].source == "file:a.ts"
+    assert g.edges[0].target == "file:b.ts"
+    assert g.revision == 7
+    assert g.nodes[0].gitStatus == Option.Some("modified")
+    assert g.nodes[1].gitStatus == Option.Some("clean")
+    assert std.json.encode(g).contains("\"from\":\"file:a.ts\",\"to\":\"file:b.ts\"")
+}
+
+test "a resolved target outside the inventory is never an edge" {
+    let g = build_graph(request(["a.ts"], [imports("a.ts", ["../secret.ts"])]))?
+    assert g.edges.is_empty()
+    assert g.looseImports.len() == 1
+    assert g.stats.unresolvedImports == 1
+}
+
+test "deleted secrets are not named" {
+    let req = request(["a.ts"], [])
+    req.git = [GitFact { path: ".env", status: "deleted" }, GitFact { path: "gone.ts", status: "deleted" }]
+    let g = build_graph(req)?
+    std.test.assert_eq("deleted", std.text.join(g.deletedPaths, " "), "gone.ts")
+}
+
+test "bad requests are refused" {
+    let cases: Vec<GraphRequest> = [
+        request(["../a.ts"], []),
+        request([".env"], []),
+        request(["a.ts", "a.ts"], []),
+        request(["no/folder.ts"], []),
+        request(["a.ts"], [imports("other.ts", [])]),
+        request(["a.ts"], [imports("a.ts", []), imports("a.ts", [])]),
+    ]
+    for c in cases {
+        let refused = try { let _ = build_graph(c)?; false } catch { EngineError.BadInput { .. } => true, EngineError.Usage { .. } | EngineError.UnknownNode { .. } => false }
+        assert refused
+    }
+}
+
+test "impact walks a cycle once and keeps depth" {
+    // a -> b -> c -> a, and d -> a
+    let g = build_graph(request(["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"], [
+        imports("a.ts", ["b.ts"]), imports("b.ts", ["c.ts"]), imports("c.ts", ["a.ts"]), imports("d.ts", ["a.ts"]),
+    ]))?
+    let r = impact_of(g, "file:a.ts")?
+    std.test.assert_eq("order", std.text.join(["${i.id}@${i.depth}" for i in r.items], " "), "file:c.ts@1 file:d.ts@1 file:b.ts@2")
+    assert r.direct == 2 && r.transitive == 1
+    assert impact_of(g, "file:e.ts")?.items.is_empty()
+}
+
+test "impact refuses an unknown node" {
+    let g = build_graph(request(["a.ts"], []))?
+    let refused = try { let _ = impact_of(g, "file:zz.ts")?; false } catch { EngineError.UnknownNode { .. } => true, _ => ? }
+    assert refused
+}
+
+test "output does not depend on input order" {
+    let one = build_graph(request(["a.ts", "b.ts", "c.ts"], [imports("a.ts", ["c.ts", "b.ts"]), imports("b.ts", ["c.ts"])]))?
+    let two = build_graph(request(["c.ts", "a.ts", "b.ts"], [imports("b.ts", ["c.ts"]), imports("a.ts", ["b.ts", "c.ts"])]))?
+    assert std.json.encode(one) == std.json.encode(two)
+}

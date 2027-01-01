@@ -1,0 +1,44 @@
+namespace bloodverse
+
+fn ends_any(low: str, suffixes: Vec<str>) -> bool {
+    for s in suffixes {
+        if low.ends_with(s) { return true }
+    }
+    false
+}
+
+/// The language a file name suggests, or `unknown`. Names only; content is never guessed at.
+pub fn detect_language(name: str) -> str {
+    let low = std.text.ascii_lower_str(name)
+    if low == "dockerfile" || low.starts_with("dockerfile.") { return "dockerfile" }
+    if low == "makefile" || low == "gnumakefile" || low.ends_with(".mk") { return "makefile" }
+    if low == "cmakelists.txt" || low.ends_with(".cmake") { return "cmake" }
+    if low == ".gitignore" || low == ".gitattributes" || low == ".editorconfig" { return "config" }
+    if ends_any(low, [".ts", ".mts", ".cts", ".tsx"]) { return "typescript" }
+    if ends_any(low, [".js", ".mjs", ".cjs", ".jsx"]) { return "javascript" }
+    if low.ends_with(".blood") { return "blood" }
+    if ends_any(low, [".py", ".pyi", ".pyw"]) { return "python" }
+    if low.ends_with(".go") { return "go" }
+    if low.ends_with(".rs") { return "rust" }
+    if low.ends_with(".java") { return "java" }
+    if ends_any(low, [".kt", ".kts"]) { return "kotlin" }
+    if low.ends_with(".swift") { return "swift" }
+    if ends_any(low, [".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"]) { return "cpp" }
+    if ends_any(low, [".c", ".h"]) { return "c" }
+    if low.ends_with(".cs") { return "csharp" }
+    if low.ends_with(".rb") { return "ruby" }
+    if low.ends_with(".php") { return "php" }
+    if low.ends_with(".vue") { return "vue" }
+    if low.ends_with(".svelte") { return "svelte" }
+    if ends_any(low, [".sh", ".bash", ".zsh"]) { return "shell" }
+    if ends_any(low, [".ps1", ".psm1", ".psd1"]) { return "powershell" }
+    if ends_any(low, [".html", ".htm"]) { return "html" }
+    if ends_any(low, [".css", ".scss", ".sass", ".less"]) { return "css" }
+    if ends_any(low, [".json", ".jsonc", ".json5"]) { return "json" }
+    if ends_any(low, [".yml", ".yaml"]) { return "yaml" }
+    if low.ends_with(".toml") { return "toml" }
+    if ends_any(low, [".md", ".mdx", ".markdown"]) { return "markdown" }
+    if low.ends_with(".sql") { return "sql" }
+    if low.ends_with(".xml") { return "xml" }
+    "unknown"
+}

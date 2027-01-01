@@ -1,0 +1,80 @@
+namespace bloodverse
+
+/// Folders never entered, whatever `.gitignore` says. Compared in lower case.
+pub fn excluded_folders() -> Vec<str> {
+    [
+        ".git", ".hg", ".svn", "node_modules", "vendor", ".next", ".nuxt", ".svelte-kit", "dist", "build", "out",
+        "target", "coverage", ".cache", ".turbo", ".parcel-cache", ".blood", "__pycache__", ".venv", "venv",
+        ".pytest_cache", ".mypy_cache", ".gradle", ".idea", ".vs",
+    ]
+}
+
+fn denied_folders() -> Vec<str> {
+    [".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker", ".secrets", "secrets"]
+}
+
+fn denied_names() -> Vec<str> {
+    [
+        ".env", ".envrc", ".npmrc", ".pypirc", ".netrc", "_netrc", ".git-credentials", ".htpasswd", ".pgpass",
+        "credentials", "credentials.json", "credentials.yml", "credentials.yaml", "credentials.toml",
+        "secrets.json", "secrets.yml", "secrets.yaml", "secrets.toml", ".dockercfg",
+    ]
+}
+
+fn denied_prefixes() -> Vec<str> {
+    [".env.", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
+}
+
+fn denied_suffixes() -> Vec<str> {
+    [".env", ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".ppk", ".asc", ".gpg"]
+}
+
+pub fn is_excluded_folder(name: str) -> bool {
+    excluded_folders().contains(std.text.ascii_lower_str(name))
+}
+
+/// Whether a file name looks like it holds secrets. Names can't reveal every secret.
+pub fn is_denied_file(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    if denied_names().contains(low) { return true }
+    for p in denied_prefixes() {
+        if low.starts_with(p) { return true }
+    }
+    if low.ends_with(".json") && (low.starts_with("service-account") || low.starts_with("client_secret")) { return true }
+    for s in denied_suffixes() {
+        if low.ends_with(s) { return true }
+    }
+    false
+}
+
+pub fn is_denied_folder(name: str) -> bool {
+    denied_folders().contains(std.text.ascii_lower_str(name))
+}
+
+/// Whether `path` is a plain root-relative path: forward slashes, no `.`/`..`/empty parts, no
+/// drive or stream colon, no backslash and no NUL.
+pub fn is_safe_path(path: str) -> bool {
+    if path.is_empty() { return false }
+    for b in std.bytes.of_str(path) {
+        if b == '\\' || b == ':' || b == 0 { return false }
+    }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+/// Whether any part of a safe path is denied or excluded, so it must not be named in output.
+pub fn is_hidden_path(path: str) -> bool {
+    let parts = path.split("/")
+    let last = parts.len() - 1
+    for i in 0..parts.len() {
+        let hidden = if i == last {
+            is_denied_file(parts[i])
+        } else {
+            is_denied_folder(parts[i]) || is_excluded_folder(parts[i])
+        }
+        if hidden { return true }
+    }
+    false
+}
