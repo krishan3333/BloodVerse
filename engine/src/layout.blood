@@ -40,10 +40,11 @@ priv enum Shape { Grid { folder: u64, count: u64 }, Single { what: What, files: 
 priv struct Item { shape: Shape, width: f32, length: f32, x: f32 = 0.0, z: f32 = 0.0, row: u64 = 0, column: u64 = 0 }
 priv struct Block { folder: u64, depth: u64, items: Vec<Item>, width: f32, length: f32 }
 
-/// Log scale, capped, so one huge file does not flatten the rest.
+/// Log scale, capped, so one huge file does not flatten the rest. Squared, so that the skyline has high and low parts.
 pub fn height_of(lines: Option<u64>) -> f32 {
     let .Some(n) = lines else { return 0.2 }
-    0.3 + (MAX_HEIGHT - 0.3) * std.f32.min(1.0, std.f32.log2(1.0 + n.to_f32()) / std.f32.log2(1.0 + TALLEST_LINES))
+    let part = std.f32.min(1.0, std.f32.log2(1.0 + n.to_f32()) / std.f32.log2(1.0 + TALLEST_LINES))
+    0.3 + (MAX_HEIGHT - 0.3) * part * part
 }
 
 fn cluster_width(files: u64) -> f32 { BODY + std.f32.min(4.0, std.f32.log10(1.0 + files.to_f32()) * 1.5) }

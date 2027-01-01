@@ -13,20 +13,28 @@ fn channel(v: f32) -> u8 { std.f32.max(0.0, std.f32.min(255.0, v)).to_u8() }
 pub fn Ink.color(i: Ink, alpha: f32 = 1.0) -> ui.Color { ui.Color.srgb(channel(i.r), channel(i.g), channel(i.b), alpha) }
 pub fn rgb(value: u64) -> ui.Color { ink(value).color() }
 
-pub const SKY: u64 = 0x10151d
-/// The sky goes from `SKY_TOP` down to `HAZE`, and far buildings fade into the haze.
-pub const SKY_TOP: u64 = 0x0b0f16
-pub const HAZE: u64 = 0x1d2a3d
-pub const PANEL: u64 = 0x161b23
-pub const RAISED: u64 = 0x222933
-pub const LINE: u64 = 0x2c3440
-pub const TEXT: u64 = 0xe3e8ee
-pub const MUTED: u64 = 0x97a3b0
-pub const ACCENT: u64 = 0x6aa6ff
-pub const INCOMING: u64 = 0xf0a35e
-pub const GREEN: u64 = 0x62c073
-pub const AMBER: u64 = 0xe0a63c
-pub const RED: u64 = 0xee6a63
+/// The night over the city: violet above, almost black below.
+pub const SKY: u64 = 0x080713
+pub const SKY_TOP: u64 = 0x1f0a36
+/// Far buildings fade into this.
+pub const HAZE: u64 = 0x120e2a
+/// The dark side of every building that is not lit.
+pub const NIGHT: u64 = 0x151231
+pub const PANEL: u64 = 0x0d0b18
+pub const RAISED: u64 = 0x1a1730
+pub const LINE: u64 = 0x2c2749
+pub const CHOSEN: u64 = 0x2d2257
+pub const TEXT: u64 = 0xeae7f7
+pub const MUTED: u64 = 0x9a95b8
+/// Buttons, tabs and the brand.
+pub const VIOLET: u64 = 0x8b5cf6
+pub const PINK: u64 = 0xf27df0
+/// What a file imports, and what imports it. The same two colours light the cables in the city.
+pub const ACCENT: u64 = 0x5fe6f5
+pub const INCOMING: u64 = 0xf595ee
+pub const GREEN: u64 = 0x4ade9a
+pub const AMBER: u64 = 0xffc04d
+pub const RED: u64 = 0xff6470
 
 /// A file's state. Each one has its own shape as well as its colour.
 @derive(Copy, Eq)
@@ -43,11 +51,11 @@ pub fn mark_of(git: str, has_problem: bool) -> Mark {
 
 pub fn language_ink(name: str) -> u64 {
     match name {
-        "typescript" => 0x4f8cff, "javascript" => 0xe9c446, "python" => 0x3fb59a, "blood" => 0xe5536f, "go" => 0x4fb9dc, "rust" => 0xd98650,
-        "java" => 0xc9803f, "kotlin" => 0xa67df0, "swift" => 0xef7f5a, "c" => 0x7f9bd1, "cpp" => 0x9a8be0, "csharp" => 0x7cba52,
-        "ruby" => 0xd0525f, "php" => 0x8b93d6, "vue" => 0x54bf82, "svelte" => 0xea6f42, "css" => 0xc06fd6, "html" => 0xe07a4c,
-        "markdown" => 0x93a4b8, "json" => 0x75849a, "yaml" => 0x75849a, "toml" => 0x75849a, "shell" => 0x86b35f, "powershell" => 0x5b8fd0,
-        "sql" => 0xc2a45c, _ => 0x667386,
+        "typescript" => 0x58b8ff, "javascript" => 0x5ff0dc, "python" => 0xffd166, "blood" => 0xff6b94, "go" => 0x6fd8ff, "rust" => 0xff9f5e,
+        "java" => 0xffa94d, "kotlin" => 0xb78bff, "swift" => 0xff8a66, "c" => 0x8fb0ff, "cpp" => 0xa79bff, "csharp" => 0x9be36b,
+        "ruby" => 0xff5f7a, "php" => 0x9fa6ff, "vue" => 0x5fe3a1, "svelte" => 0xff7d4d, "css" => 0xd58bff, "html" => 0xff8f5c,
+        "markdown" => 0xa9a4d6, "json" => 0x7f86b8, "yaml" => 0x7f86b8, "toml" => 0x7f86b8, "shell" => 0xa4dc74, "powershell" => 0x6ba4ff,
+        "sql" => 0xe6c36a, _ => 0x7c77a3,
     }
 }
 

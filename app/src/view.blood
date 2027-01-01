@@ -16,7 +16,50 @@ fn say(mut v: ui.View<Msg>, key: str, text: str, color: u64 = TEXT, size: f32 = 
 }
 
 fn button(mut v: ui.View<Msg>, key: str, label: str, enabled: bool, move m: Msg) {
-    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: !enabled }, .Dark, move m)
+    // The kit knows how to draw and announce a button that is off.
+    if !enabled { ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, disabled: true }, .Dark, move m); return }
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Center), color: .Some(rgb(TEXT)), bg: .Some(rgb(RAISED)), hover_bg: .Some(rgb(CHOSEN)), pressed_bg: .Some(rgb(0x3b2c75)),
+        border_w: 1.0, border: .Some(rgb(LINE)), hover_border: .Some(rgb(VIOLET)), radius: 8.0, pad: ui.Insets.xy(9.0, 4.0),
+    })
+    v.button_box(key, label, .Hug, .Fixed(28.0), st, move m)
+}
+
+/// The one button that matters most, in violet and pink.
+fn bright_button(mut v: ui.View<Msg>, key: str, label: str, large: bool, move m: Msg) {
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(if large { 14.5 } else { 11.5 }, ui.FACE_SEMIBOLD, .Center), color: .Some(rgb(0xffffff)),
+        gradient: .Some(ui.Gradient { from: rgb(0x6d3df0), to: rgb(0xb832c4) }), radius: if large { 11.0 } else { 8.0 },
+        pad: if large { ui.Insets.xy(26.0, 9.0) } else { ui.Insets.xy(10.0, 4.0) }, hover_opacity: .Some(0.86),
+    })
+    v.button_box(key, label, .Hug, .Fixed(if large { 42.0 } else { 28.0 }), st, move m)
+}
+
+/// Two or more choices side by side, of which one is on.
+fn tabs(mut v: ui.View<Msg>, key: str, labels: [str], choice: u64, width: f32, pick: |u64| -> Msg) {
+    let back = v.style(ui.Style { bg: .Some(rgb(0x131023)), radius: 9.0, border_w: 1.0, border: .Some(rgb(LINE)) })
+    let each = (width - 6.0) / labels.len().to_f32()
+    v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(30.0), align: .Center, pad: pad(3.0, 3.0, 3.0, 3.0), style: back }) { mut v =>
+        for i in 0..labels.len() {
+            let on = i == choice
+            let st = v.style(ui.Style {
+                font: ui.Font.aligned(12.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Center), radius: 7.0, color: .Some(rgb(if on { 0xd9c8ff } else { MUTED })),
+                bg: .Some(if on { rgb(0x35256b) } else { ui.Color.clear() }), hover_color: .Some(rgb(TEXT)),
+            })
+            v.button_box(labels[i], labels[i], .Fixed(each), .Fixed(24.0), st, pick(i))
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        }
+    }
+}
+
+/// The mark of BloodVerse: three towers.
+fn logo(mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(0x6d3df0), to: rgb(0xd13fc0) }), radius: 8.0 })
+    v.row("logo", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), gap: 2.5, align: .End, justify: .Center, pad: pad(0.0, 0.0, 0.0, 6.0), style: st }) { mut v =>
+        v.decorative()
+        let bar = v.style(ui.Style { bg: .Some(rgb(0xffffff)), radius: 1.0 })
+        for t in [(0u64, 8.0f32), (1u64, 14.0f32), (2u64, 10.0f32)] { v.rect("t${t.0}", ui.Box { w: .Fixed(3.5), h: .Fixed(t.1), style: bar }) }
+    }
 }
 
 fn rule(mut v: ui.View<Msg>, key: str) {
@@ -54,12 +97,13 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 fn draw_top(s: State, mut v: ui.View<Msg>) {
     let st = panel(mut v, PANEL)
     let ready = s.world.is_some()
-    v.row("top", ui.Box { w: .Fill, h: .Fixed(TOP), gap: 8.0, align: .Center, pad: pad(14.0, 0.0, 14.0, 0.0), style: st }) { mut v =>
+    v.row("top", ui.Box { w: .Fill, h: .Fixed(TOP), gap: if s.narrow() { 5.0 } else { 8.0 }, align: .Center, pad: pad(14.0, 0.0, 14.0, 0.0), style: st }) { mut v =>
         if !s.narrow() {
+            logo(mut v)
             say(mut v, "brand", "BloodVerse", TEXT, 15.0, ui.FACE_SEMIBOLD)
             v.spacer("gap", .Fixed(8.0), .Fill)
         }
-        button(mut v, "open", "Open folder", true, .PickFolder)
+        if ready { bright_button(mut v, "open", "Open folder", false, .PickFolder) } else { button(mut v, "open", "Open folder", true, .PickFolder) }
         if !ready { return }
         button(mut v, "rescan", if s.busy { "Scanning…" } else { "Rescan" }, !s.busy, .Rescan)
         button(mut v, "reset", "Reset view", true, .ResetView)
@@ -67,7 +111,7 @@ fn draw_top(s: State, mut v: ui.View<Msg>) {
         button(mut v, "export", "Export JSON", true, .Export)
         v.spacer("push", .Fill, .Fill)
         if !s.narrow() { say(mut v, "by", "Colour by", MUTED) }
-        ui.kit.segments(mut v, "paint", ["Language", "Git status"], s.paint, 190.0, .Dark) { ix => .Paint { ix } }
+        tabs(mut v, "paint", ["Language", "Git status"], s.paint, if s.narrow() { 156.0 } else { 190.0 }) { ix => .Paint { ix } }
     }
 }
 
@@ -76,11 +120,11 @@ fn draw_left(s: State, mut v: ui.View<Msg>) {
     v.col("left", ui.Box { w: .Fixed(s.left_w()), h: .Fill, style: st }) { mut v =>
         v.col("tools", ui.Box { w: .Fill, h: .Fixed(LIST_TOP), gap: 8.0, pad: pad(12.0, 10.0, 12.0, 6.0) }) { mut v =>
             let field = v.style(ui.Style {
-                bg: .Some(rgb(RAISED)), radius: 6.0, border_w: 1.0, border: .Some(rgb(LINE)), color: .Some(rgb(TEXT)), pad: pad(9.0, 0.0, 9.0, 0.0),
+                bg: .Some(rgb(0x131023)), radius: 8.0, border_w: 1.0, border: .Some(rgb(LINE)), hover_border: .Some(rgb(VIOLET)), color: .Some(rgb(TEXT)), pad: pad(10.0, 0.0, 9.0, 0.0),
                 font: ui.Font.sized(12.5, ui.FACE_REGULAR),
             })
             v.field("search", "Search files (Ctrl+F)", s.search, ui.FieldSpec { h: .Fixed(30.0), style: field }, { move t => .Search { text: move t } })
-            ui.kit.segments(mut v, "side", ["Files", "Changes"], s.side, s.left_w() - 24.0, .Dark) { ix => .Side { ix } }
+            tabs(mut v, "side", ["Files", "Changes"], s.side, s.left_w() - 24.0) { ix => .Side { ix } }
         }
         if s.rows.is_empty() && s.world.is_some() {
             v.col("none", ui.Box { w: .Fill, h: .Fill, pad: pad(14.0, 12.0, 14.0, 0.0) }) { mut v =>
@@ -106,7 +150,7 @@ fn no_changes(s: State) -> str {
 fn draw_row(s: State, w: World, i: u64, mut v: ui.View<Msg>) {
     let row = s.rows[i]
     let chosen = match row { .File { node, .. } => s.selected == Option.Some(node), _ => false }
-    let st = v.style(ui.Style { bg: if chosen { .Some(rgb(0x2b3a52)) } else { .None }, hover_bg: .Some(rgb(RAISED)), clip_children: true })
+    let st = v.style(ui.Style { bg: if chosen { .Some(rgb(CHOSEN)) } else { .None }, hover_bg: .Some(rgb(RAISED)), clip_children: true })
     let depth = match row { .Folder { depth, .. } => depth, .File { depth, .. } => depth, .Deleted { .. } => 0u64 }
     let left = 12.0 + std.f32.min(depth.to_f32(), 12.0) * 13.0
     v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(ROW), gap: 6.0, align: .Center, pad: pad(left, 0.0, 10.0, 0.0), style: st }) { mut v =>
@@ -116,6 +160,7 @@ fn draw_row(s: State, w: World, i: u64, mut v: ui.View<Msg>) {
                 v.on_click(.Toggle { folder })
                 v.describe_label("Folder ${w.model.folders[folder].name}, ${if open { "open" } else { "closed" }}")
                 say(mut v, "a", if open { "▾" } else { "▸" }, MUTED, 11.0)
+                folder_icon(mut v, open)
                 say(mut v, "n", w.model.folders[folder].name, TEXT, 12.5, ui.FACE_MEDIUM)
                 say(mut v, "c", "${w.model.folders[folder].total}", MUTED, 11.0)
             }
@@ -123,8 +168,10 @@ fn draw_row(s: State, w: World, i: u64, mut v: ui.View<Msg>) {
                 let n = w.model.graph.nodes[node]
                 v.on_click(.Select { node })
                 v.describe_label("${n.path} ${git_of(n)}")
-                let dot = v.style(ui.Style { bg: .Some(rgb(language_ink(language_of(n)))), radius: 2.0 })
-                v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot })
+                // A sheet of paper in the colour of the language.
+                let c = ink(language_ink(language_of(n)))
+                let sheet = v.style(ui.Style { bg: .Some(c.color(0.2)), radius: 2.5, border_w: 1.3, border: .Some(c.color()) })
+                v.rect("dot", ui.Box { w: .Fixed(9.0), h: .Fixed(12.0), style: sheet })
                 let mark = w.marks[node]
                 if mark != Mark.Nothing { say(mut v, "m", mark.glyph(), mark.ink(), 10.0) }
                 say(mut v, "n", if s.filtering() || s.side == 1 { n.path } else { n.name })
@@ -137,18 +184,29 @@ fn draw_row(s: State, w: World, i: u64, mut v: ui.View<Msg>) {
     }
 }
 
+fn folder_icon(mut v: ui.View<Msg>, open: bool) {
+    v.stack("icon", ui.Box { w: .Fixed(14.0), h: .Fixed(12.0) }) { mut v =>
+        v.decorative()
+        let c = ink(if open { 0xb79bff } else { VIOLET }).color()
+        let out: Vec<ui.engine.TriInst> = []
+        push_shape(mut out, [0.5f32, 1.0, 5.0, 1.0, 6.5, 2.8, 0.5, 2.8], c)
+        push_shape(mut out, [0.5f32, 2.8, 13.0, 2.8, 13.0, 11.0, 0.5, 11.0], c)
+        v.tris(out)
+    }
+}
+
 fn draw_city(s: State, mut v: ui.View<Msg>) {
     let sky = panel(mut v, SKY)
     v.stack("city", ui.Box { w: .Fill, h: .Fill, style: sky }) { mut v =>
         v.tris(s.mesh)
         v.describe_label("City of files. Every file is also in the list on the left.")
         if s.world is .Some(w) {
-            let plate = v.style(ui.Style { bg: .Some(ui.Color.srgb(11u8, 15u8, 22u8, 0.78)), radius: 5.0 })
+            let plate = v.style(ui.Style { bg: .Some(ui.Color.srgb(22u8, 16u8, 46u8, 0.82)), radius: 6.0, border_w: 1.0, border: .Some(ui.Color.srgb(139u8, 92u8, 246u8, 0.45)) })
             for i in 0..s.labels.len() {
                 let l = s.labels[i]
                 v.stack_ix(i, ui.Box { w: .Hug, h: .Hug, pad: pad(l.x, l.y, 0.0, 0.0) }) { mut v =>
                     v.row("p", ui.Box { w: .Hug, h: .Hug, pad: pad(5.0, 1.0, 5.0, 1.0), style: plate }) { mut v =>
-                        say(mut v, "t", w.model.folders[l.folder].name, if l.strong { TEXT } else { MUTED }, 11.5, ui.FACE_MEDIUM)
+                        say(mut v, "t", w.model.folders[l.folder].name, if l.strong { TEXT } else { 0xc4bde6 }, 11.5, ui.FACE_MEDIUM)
                     }
                 }
             }
@@ -202,7 +260,7 @@ fn draw_start(title: str, body: str, can_open: bool, mut v: ui.View<Msg>) {
         say(mut v, "body", body, MUTED, 14.0)
         if can_open {
             v.spacer("air", .Fixed(1.0), .Fixed(10.0))
-            ui.kit.button(mut v, "choose", "Open a folder", ui.kit.ButtonStyle { kind: .Primary, size: .Lg }, .Dark, .PickFolder)
+            bright_button(mut v, "choose", "Open a folder", true, .PickFolder)
             v.spacer("air2", .Fixed(1.0), .Fixed(4.0))
             say(mut v, "safe", "Nothing leaves your computer, and no code in the folder is run.", MUTED, 12.0)
         }
@@ -269,7 +327,7 @@ fn sign(mut v: ui.View<Msg>, mark: Mark, what: str) {
 }
 
 fn tile(mut v: ui.View<Msg>, key: str, count: u64, what: str) {
-    let st = v.style(ui.Style { bg: .Some(rgb(0x1e2530)), radius: 8.0 })
+    let st = v.style(ui.Style { bg: .Some(rgb(0x151228)), radius: 8.0 })
     v.col(key, ui.Box { w: .Fill, h: .Fill, justify: .Center, pad: pad(12.0, 0.0, 8.0, 0.0), style: st }) { mut v =>
         say(mut v, "n", grouped(count), TEXT, 18.0, ui.FACE_SEMIBOLD)
         say(mut v, "t", what, MUTED, 11.5)
@@ -328,6 +386,13 @@ fn draw_overview(s: State, w: World, mut v: ui.View<Msg>) {
     sign(mut v, .Added, "Added or untracked")
     sign(mut v, .Modified, "Modified or renamed")
     sign(mut v, .Problem, "Broken code, or a Git conflict")
+    if s.paint == 0 {
+        v.row("sign-lit", ui.Box { w: .Fill, h: .Fixed(19.0), align: .Center, gap: 10.0 }) { mut v =>
+            let tower = v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(0xf58cf2), to: rgb(0x4f38d8), vertical: true }), radius: 1.5 })
+            v.rect("g", ui.Box { w: .Fixed(10.0), h: .Fixed(14.0), style: tower })
+            say(mut v, "t", if w.lit_by_imports { "Lit tower: among the most imported" } else { "Lit tower: among the longest files" })
+        }
+    }
 
     draw_languages(s, w, mut v)
     draw_help(mut v)
@@ -339,7 +404,7 @@ fn draw_languages(s: State, w: World, mut v: ui.View<Msg>) {
 }
 
 fn draw_language(s: State, name: str, count: u64, i: u64, mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { bg: if s.language == name { .Some(rgb(0x2b3a52)) } else { .None }, hover_bg: .Some(rgb(RAISED)), radius: 4.0 })
+    let st = v.style(ui.Style { bg: if s.language == name { .Some(rgb(CHOSEN)) } else { .None }, hover_bg: .Some(rgb(RAISED)), radius: 4.0 })
     v.row_at("lang", i, ui.Box { w: .Fill, h: .Fixed(22.0), gap: 8.0, align: .Center, pad: pad(6.0, 0.0, 6.0, 0.0), style: st }) { mut v =>
         v.on_click(.Language { name: name.clone() })
         v.describe_label("Show only ${language_label(name)}")
@@ -477,9 +542,9 @@ fn draw_source(s: State, w: World, mut v: ui.View<Msg>) {
 const LINE_BYTES: u64 = 240
 
 fn draw_line(text: str, i: u64, language: str, marked: bool, mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { bg: if marked { .Some(rgb(0x2b3a52)) } else { .None }, clip_children: true })
+    let st = v.style(ui.Style { bg: if marked { .Some(rgb(CHOSEN)) } else { .None }, clip_children: true })
     v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(CODE_ROW), align: .Center, pad: pad(0.0, 0.0, 6.0, 0.0), style: st }) { mut v =>
-        let number = v.style(ui.Style { font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO, align: .Right }, color: .Some(rgb(0x5d6875)) })
+        let number = v.style(ui.Style { font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO, align: .Right }, color: .Some(rgb(0x5f5a80)) })
         v.text_box("n", "${i + 1}", .Fixed(40.0), .Hug, number)
         v.spacer("g", .Fixed(12.0), .Fixed(1.0))
         let line = text.replace("\t", "    ")
@@ -490,7 +555,7 @@ fn draw_line(text: str, i: u64, language: str, marked: bool, mut v: ui.View<Msg>
         // Wider than the panel, so that a long line is cut at the edge and not squeezed.
         v.row("code", ui.Box { w: .Fixed(2400.0), h: .Fill, align: .Center }) { mut v =>
             for k in 0..parts.len() {
-                let color = match parts[k].tone { .Plain => 0xcfd6dd, .Word => 0xc792c9, .Text => 0x9cc48a, .Number => 0xd9a86c, .Comment => 0x6b7885 }
+                let color = match parts[k].tone { .Plain => 0xd6d2ea, .Word => 0xc792ff, .Text => 0x7fe3c4, .Number => 0xffb86b, .Comment => 0x77719b }
                 let code = ink_style(mut v, 11.5, ui.FACE_MONO, color)
                 v.text("c$k", shown[parts[k].start..parts[k].end], code)
             }

@@ -32,7 +32,7 @@ folder ──> scan ──> jsts / blood_outline ──> resolve ──> graph �
 | --- | --- |
 | `worker.blood` | A background task that scans, watches and reads source, so the window never waits |
 | `state.blood` | What is shown and how each message changes it. It touches no files, so tests can drive it |
-| `mesh.blood` | The city as triangles, with light, shadows and windows |
+| `mesh.blood` | The city as triangles: dark glass with bright edges, lit towers, cables and their glow. Glow is made of triangles that fade to nothing |
 | `motion.blood` | The opening animation |
 | `view.blood`, `highlight.blood`, `theme.blood` | Draw the window |
 | `main.blood` | Joins them, and opens the system dialogs |

@@ -4,7 +4,7 @@ namespace app
 
 /// Import lines drawn at most.
 const MOST_ARCS: u64 = 400
-const ARC_STEPS: u64 = 18
+const ARC_STEPS: u64 = 26
 const MOST_LABELS: u64 = 24
 
 fn push_triangle(mut out: Vec<ui.engine.TriInst>, p: (f32, f32), q: (f32, f32), r: (f32, f32), c: ui.Color, flags: u32) {
@@ -31,17 +31,65 @@ fn push_faded(mut out: Vec<ui.engine.TriInst>, p: [f32], near: ui.Color, far: ui
     out.push(ui.engine.tri_inst(p[0], p[1], p[4], p[5], p[6], p[7], near, far, far, 1.0, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB))
 }
 
-/// How a building is painted: its colour, how much haze lies over it, and how large it appears.
+/// A soft round light: full in the middle, nothing at the rim.
+fn push_light(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, rx: f32, ry: f32, c: Ink, alpha: f32) {
+    let (near, far) = (c.color(alpha), c.color(0.0))
+    let inner = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA | ui.engine.TRI_SHARP_BC
+    for k in 0..LIGHT_SIDES {
+        let (a, b) = (k.to_f32() * 6.2831855 / LIGHT_SIDES.to_f32(), (k + 1).to_f32() * 6.2831855 / LIGHT_SIDES.to_f32())
+        out.push(ui.engine.tri_inst(x, y, x + a.cos() * rx, y + a.sin() * ry, x + b.cos() * rx, y + b.sin() * ry, near, far, far, 1.0, ui.engine.NO_CLIP, inner))
+    }
+}
+const LIGHT_SIDES: u64 = 18
+
+/// A straight line with a given half width.
+fn push_line(mut out: Vec<ui.engine.TriInst>, p: (f32, f32), q: (f32, f32), half: f32, c: ui.Color) {
+    let (dx, dy) = (q.0 - p.0, q.1 - p.1)
+    let len = (dx * dx + dy * dy).sqrt()
+    if len < 0.05 { return }
+    let (nx, ny) = (0.0 - dy / len * half, dx / len * half)
+    push_triangle(mut out, (p.0 + nx, p.1 + ny), (q.0 + nx, q.1 + ny), (q.0 - nx, q.1 - ny), c, ui.engine.TRI_SHARP_CA)
+    push_triangle(mut out, (p.0 + nx, p.1 + ny), (q.0 - nx, q.1 - ny), (p.0 - nx, p.1 - ny), c, ui.engine.TRI_SHARP_AB)
+}
+
+/// The light around a line, on both sides of it.
+fn push_halo(mut out: Vec<ui.engine.TriInst>, p: (f32, f32), q: (f32, f32), reach: f32, near: ui.Color, far: ui.Color) {
+    let (dx, dy) = (q.0 - p.0, q.1 - p.1)
+    let len = (dx * dx + dy * dy).sqrt()
+    if len < 0.05 { return }
+    let (nx, ny) = (0.0 - dy / len * reach, dx / len * reach)
+    // Every edge is sharp: softened ends would leave a tick wherever two pieces of a curve meet.
+    let sharp = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+    for side in [1.0f32, -1.0f32] {
+        let (ox, oy) = (nx * side, ny * side)
+        out.push(ui.engine.tri_inst(p.0, p.1, q.0, q.1, q.0 + ox, q.1 + oy, near, near, far, 1.0, ui.engine.NO_CLIP, sharp))
+        out.push(ui.engine.tri_inst(p.0, p.1, q.0 + ox, q.1 + oy, p.0 + ox, p.1 + oy, near, far, far, 1.0, ui.engine.NO_CLIP, sharp))
+    }
+}
+
+/// How a building looks. A lit one is filled with light from `low` to `high`, and the others are dark with bright edges.
 @derive(Copy)
-struct Coat { ink: Ink, haze: f32, scale: f32, windows: bool }
+struct Look { edge: Ink, low: Ink, high: Ink, lit: bool, dim: bool }
+
+fn dark(edge: Ink) -> Look { Look { edge, low: ink(0x0c0a1d), high: ink(NIGHT).toward(edge, 0.13), lit: false, dim: false } }
+fn filled(c: Ink) -> Look { Look { edge: c.toward(ink(0xffffff), 0.6), low: c.times(0.42).toward(ink(0x3a24b8), 0.45), high: c, lit: true, dim: false } }
+fn dimmed(c: Ink) -> Look { Look { edge: c.toward(ink(HAZE), 0.76), low: ink(0x0b0a19), high: ink(0x121026), lit: false, dim: true } }
+/// A lit tower: violet at the foot, pink at the top.
+fn shining() -> Look { Look { edge: ink(0xffdcff), low: ink(0x4f38d8), high: ink(0xf58cf2), lit: true, dim: false } }
+fn white_hot() -> Look { Look { edge: ink(0xffffff), low: ink(0x8d78ff), high: ink(0xffffff), lit: true, dim: false } }
+
+fn Look.hazed(k: Look, haze: f32) -> Look {
+    let h = ink(HAZE)
+    Look { edge: k.edge.toward(h, haze), low: k.low.toward(h, haze), high: k.high.toward(h, haze), lit: k.lit, dim: k.dim }
+}
 
 /// Windows are drawn when one unit of the city takes at least this many points.
-const WINDOW_SCALE: f32 = 15.0
+const WINDOW_SCALE: f32 = 26.0
 const FLOOR: f32 = 0.62
 const WINDOW_COLUMNS: u64 = 3
 
-/// Rows of windows on one side. They only decorate: every side has the same ones each time.
-fn push_windows(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, a: (f32, f32), b: (f32, f32), h: f32, wall: Ink, coat: Coat, seed: u64) {
+/// Lit windows on one side. They only decorate: every side has the same ones each time.
+fn push_windows(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, a: (f32, f32), b: (f32, f32), h: f32, glass: ui.Color, seed: u64) {
     let floors = ((h - 0.3) / FLOOR).to_u64()
     for f in 0..floors {
         let low = 0.22 + f.to_f32() * FLOOR
@@ -50,9 +98,8 @@ fn push_windows(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, a: (f32, f3
         let .Some(a1) = l.point(at(a.0, low + FLOOR * 0.52, a.1)) else { continue }
         let .Some(b1) = l.point(at(b.0, low + FLOOR * 0.52, b.1)) else { continue }
         for c in 0..WINDOW_COLUMNS {
+            if (seed * 31 + f * 17 + c * 7 + f * c * 5) % 11 >= 5 { continue }
             let (t0, t1) = (0.13 + c.to_f32() * 0.27, 0.13 + c.to_f32() * 0.27 + 0.2)
-            let bright = (seed * 31 + f * 17 + c * 7 + f * c * 5) % 11 < 4
-            let glass = (if bright { wall.toward(ink(0xffffff), 0.34) } else { wall.times(0.72) }).toward(ink(HAZE), coat.haze).color()
             let p = [
                 a0.0 + (b0.0 - a0.0) * t0, a0.1 + (b0.1 - a0.1) * t0, a0.0 + (b0.0 - a0.0) * t1, a0.1 + (b0.1 - a0.1) * t1,
                 a1.0 + (b1.0 - a1.0) * t1, a1.1 + (b1.1 - a1.1) * t1, a1.0 + (b1.0 - a1.0) * t0, a1.1 + (b1.1 - a1.1) * t0,
@@ -62,82 +109,123 @@ fn push_windows(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, a: (f32, f3
     }
 }
 
-/// One side of a building, darker towards the ground.
-fn push_wall(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, a: (f32, f32), b: (f32, f32), h: f32, light: f32, coat: Coat, seed: u64, mut points: Vec<f32>) {
-    l.quad(at(a.0, 0.0, a.1), at(b.0, 0.0, b.1), at(b.0, h, b.1), at(a.0, h, a.1), mut points)
-    let wall = coat.ink.times(light)
-    push_faded(mut out, points, wall.times(0.5).toward(ink(HAZE), coat.haze).color(), wall.toward(ink(HAZE), coat.haze).color())
-    if coat.windows { push_windows(mut out, l, a, b, h, wall, coat, seed) }
+/// A building of glass and light. `scale` is how many points one unit takes where it stands.
+fn push_box(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, b: bloodverse.Building, h: f32, k: Look, scale: f32, seed: u64, mut points: Vec<f32>) {
+    let half = b.width / 2.0
+    let (xs, zs) = ([b.x - half, b.x + half], [b.z - half, b.z + half])
+    // Which of the two sides along each axis can be seen. 2 is neither.
+    let sx: u64 = if l.eye.x > xs[1] { 1 } else if l.eye.x < xs[0] { 0 } else { 2 }
+    let sz: u64 = if l.eye.z > zs[1] { 1 } else if l.eye.z < zs[0] { 0 } else { 2 }
+    let roof = l.eye.y > h
+    let close = scale > WINDOW_SCALE && h > 0.9 && !k.dim
+    let glass = k.high.toward(k.edge, if k.lit { 0.5 } else { 0.4 }).color(0.55)
+    if sx < 2 {
+        l.quad(at(xs[sx], 0.0, zs[0]), at(xs[sx], 0.0, zs[1]), at(xs[sx], h, zs[1]), at(xs[sx], h, zs[0]), mut points)
+        push_faded(mut out, points, k.low.color(), k.high.color())
+        if close { push_windows(mut out, l, (xs[sx], zs[0]), (xs[sx], zs[1]), h, glass, seed + sx * 3) }
+    }
+    if sz < 2 {
+        // This pair of sides is always the darker one, so that the corner can be seen.
+        l.quad(at(xs[0], 0.0, zs[sz]), at(xs[1], 0.0, zs[sz]), at(xs[1], h, zs[sz]), at(xs[0], h, zs[sz]), mut points)
+        push_faded(mut out, points, k.low.times(0.8).color(), k.high.times(0.78).color())
+        if close { push_windows(mut out, l, (xs[0], zs[sz]), (xs[1], zs[sz]), h, glass, seed + sz * 5 + 1) }
+    }
+    if roof {
+        l.quad(at(xs[0], h, zs[0]), at(xs[1], h, zs[0]), at(xs[1], h, zs[1]), at(xs[0], h, zs[1]), mut points)
+        push_shape(mut out, points, (if k.lit { k.high.toward(k.edge, 0.55) } else { k.high.times(1.15) }).color())
+    }
+    push_edges(mut out, l, (xs[0], xs[1]), (zs[0], zs[1]), h, k, scale, (sx, sz, roof))
 }
 
-fn push_box(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, b: bloodverse.Building, h: f32, coat: Coat, seed: u64, mut points: Vec<f32>) {
-    let half = b.width / 2.0
-    let (x0, x1, z0, z1) = (b.x - half, b.x + half, b.z - half, b.z + half)
-    // The sun stands still, so each side keeps its own light when the city turns.
-    if l.eye.x > x1 { push_wall(mut out, l, (x1, z0), (x1, z1), h, 0.84, coat, seed, mut points) }
-    else if l.eye.x < x0 { push_wall(mut out, l, (x0, z0), (x0, z1), h, 0.6, coat, seed + 3, mut points) }
-    if l.eye.z > z1 { push_wall(mut out, l, (x0, z1), (x1, z1), h, 0.66, coat, seed + 5, mut points) }
-    else if l.eye.z < z0 { push_wall(mut out, l, (x0, z0), (x1, z0), h, 0.78, coat, seed + 8, mut points) }
-    if l.eye.y > h {
-        l.quad(at(x0, h, z0), at(x1, h, z0), at(x1, h, z1), at(x0, h, z1), mut points)
-        let roof = coat.ink.toward(ink(0xffffff), 0.1)
-        if coat.scale < 7.0 { push_shape(mut out, points, roof.toward(ink(HAZE), coat.haze).color()); return }
-        // A light rim around the roof.
-        push_shape(mut out, points, coat.ink.toward(ink(0xffffff), 0.42).toward(ink(HAZE), coat.haze).color())
-        let e = b.width * 0.07
-        l.quad(at(x0 + e, h, z0 + e), at(x1 - e, h, z0 + e), at(x1 - e, h, z1 - e), at(x0 + e, h, z1 - e), mut points)
-        push_faded(mut out, points, roof.toward(ink(HAZE), coat.haze).color(), coat.ink.times(0.92).toward(ink(HAZE), coat.haze).color())
+/// The bright outline of a building. Edges that are behind it are left out.
+fn push_edges(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, x: (f32, f32), z: (f32, f32), h: f32, k: Look, scale: f32, seen: (u64, u64, bool)) {
+    let (sx, sz, roof) = seen
+    let half = std.f32.max(0.45, std.f32.min(1.1, scale * 0.035))
+    let strong: f32 = if k.dim { 0.75 } else { std.f32.min(1.0, 0.55 + scale * 0.02) }
+    let (line, foot) = (k.edge.color(strong), k.edge.color(strong * 0.35))
+    let shine = !k.dim && scale > HALO_SCALE
+    let reach = std.f32.min(7.0, scale * 0.24)
+    let (near, far) = (k.edge.color(0.2), k.edge.color(0.0))
+    // Corners go round the building, so that neighbours in the list share an edge.
+    let ring = [(x.0, z.0, 0u64, 0u64), (x.1, z.0, 1u64, 0u64), (x.1, z.1, 1u64, 1u64), (x.0, z.1, 0u64, 1u64)]
+    for i in 0..4u64 {
+        let (c, d) = (ring[i], ring[(i + 1) % 4])
+        let .Some(low) = l.point(at(c.0, 0.0, c.1)) else { continue }
+        let .Some(high) = l.point(at(c.0, h, c.1)) else { continue }
+        if c.2 == sx || c.3 == sz {
+            if shine { push_halo(mut out, (low.0, low.1), (high.0, high.1), reach, near, far) }
+            push_line(mut out, (low.0, low.1), (high.0, high.1), half, line)
+        }
+        let wall = (c.2 == d.2 && c.2 == sx) || (c.3 == d.3 && c.3 == sz)
+        if wall || roof {
+            if l.point(at(d.0, h, d.1)) is .Some(next) {
+                if shine { push_halo(mut out, (high.0, high.1), (next.0, next.1), reach, near, far) }
+                push_line(mut out, (high.0, high.1), (next.0, next.1), half, line)
+            }
+        }
+        if wall { if l.point(at(d.0, 0.0, d.1)) is .Some(next) { push_line(mut out, (low.0, low.1), (next.0, next.1), half, foot) } }
+    }
+}
+/// Edges get their own halo when one unit takes at least this many points.
+const HALO_SCALE: f32 = 9.0
+
+/// The night sky, with violet light behind the city.
+fn push_sky(mut out: Vec<ui.engine.TriInst>, w: f32, h: f32) {
+    let middle = h * 0.55
+    push_faded(mut out, [0.0f32, 0.0, w, 0.0, w, middle, 0.0, middle], ink(SKY_TOP).color(), ink(HAZE).color())
+    push_faded(mut out, [0.0f32, middle, w, middle, w, h, 0.0, h], ink(HAZE).color(), ink(SKY).color())
+    push_light(mut out, w * 0.5, h * 0.5, w * 0.62, h * 0.5, ink(0x6a2fd0), 0.13)
+    push_light(mut out, w * 0.2, h * 0.7, w * 0.42, h * 0.34, ink(0x2a6fc0), 0.05)
+}
+
+/// A glowing line around a block, drawn on the ground. `t` is its thickness and `g` the reach of its light.
+fn push_kerb(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, d: (f32, f32, f32, f32), t: f32, g: f32, c: Ink, alpha: f32, mut points: Vec<f32>) {
+    let (x0, x1, z0, z1) = d
+    let (line, near, far) = (c.color(alpha), c.color(alpha * 0.3), c.color(0.0))
+    for side in 0..4u64 {
+        // From `p` to `q` along the edge, and (ix, iz) points to the inside.
+        let (p, q, ix, iz) = match side {
+            0 => ((x0, z0), (x1, z0), 0.0f32, 1.0f32), 1 => ((x1, z0), (x1, z1), -1.0f32, 0.0f32),
+            2 => ((x1, z1), (x0, z1), 0.0f32, -1.0f32), _ => ((x0, z1), (x0, z0), 1.0f32, 0.0f32),
+        }
+        for band in 0..3u64 {
+            let (a, b) = match band { 0 => (0.0f32, 0.0 - g), 1 => (t, t + g), _ => (0.0f32, t) }
+            // Sides meet in a slanted cut, so their light does not stick out at the corners. (iz, -ix) runs from `p` to `q`.
+            let (ux, uz) = (iz, 0.0 - ix)
+            l.quad(at(p.0 + (ix + ux) * a, 0.0, p.1 + (iz + uz) * a), at(q.0 + (ix - ux) * a, 0.0, q.1 + (iz - uz) * a),
+                at(q.0 + (ix - ux) * b, 0.0, q.1 + (iz - uz) * b), at(p.0 + (ix + ux) * b, 0.0, p.1 + (iz + uz) * b), mut points)
+            if band == 2 { push_shape(mut out, points, line) } else if points.len() == 8 { push_faded(mut out, points, near, far) }
+        }
     }
 }
 
-/// The shadow on the ground, away from the sun and softer with distance.
-fn push_shadow(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, b: bloodverse.Building, h: f32, mut points: Vec<f32>) {
-    let half = b.width / 2.0
-    let long = std.f32.min(h, 7.0) * 0.5 + 0.15
-    let (near, far) = (ui.Color.srgb(4u8, 7u8, 12u8, 0.5), ui.Color.srgb(4u8, 7u8, 12u8, 0.0))
-    // It falls towards -x and +z, so it is two slanted shapes that meet at the far corner of the base.
-    let (x0, x1, z0, z1) = (b.x - half, b.x + half, b.z - half, b.z + half)
-    l.quad(at(x0, 0.0, z0), at(x0, 0.0, z1), at(x0 - long, 0.0, z1 + long * 0.6), at(x0 - long, 0.0, z0 + long * 0.6), mut points)
-    push_faded(mut out, points, near, far)
-    l.quad(at(x0, 0.0, z1), at(x1, 0.0, z1), at(x1 - long, 0.0, z1 + long * 0.6), at(x0 - long, 0.0, z1 + long * 0.6), mut points)
-    push_faded(mut out, points, near, far)
-}
-
-/// The sky, lighter towards the ground.
-fn push_sky(mut out: Vec<ui.engine.TriInst>, w: f32, h: f32) {
-    let middle = h * 0.5
-    push_faded(mut out, [0.0f32, 0.0, w, 0.0, w, middle, 0.0, middle], ink(SKY_TOP).color(), ink(HAZE).times(0.82).color())
-    push_faded(mut out, [0.0f32, middle, w, middle, w, h, 0.0, h], ink(HAZE).times(0.82).color(), ink(SKY_TOP).color())
-}
-
-/// The ground of a folder: a kerb, and inside it a surface that is lighter the deeper the folder is.
-fn push_district(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, d: bloodverse.District, mut points: Vec<f32>) {
+/// The ground of a folder: dark glass with a line of light around it, cyan and violet by turns.
+fn push_district(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, d: bloodverse.District, scale: f32, mut points: Vec<f32>) {
     let (x0, x1, z0, z1) = (d.x - d.width / 2.0, d.x + d.width / 2.0, d.z - d.length / 2.0, d.z + d.length / 2.0)
-    let step = std.f32.min(d.depth.to_f32(), 6.0) * 0.085
-    let ground = ink(0x1a222e).toward(ink(0x4c607c), step)
+    let step = std.f32.min(d.depth.to_f32(), 5.0) * 0.07
+    let light = if d.depth % 2 == 1 { ink(ACCENT) } else { ink(0xa67bff) }
     if d.depth == 0 {
-        // The whole city stands on a slab.
-        let deep = 0.0 - std.f32.max(0.5, (d.width + d.length) * 0.012)
-        let side = ink(0x0f151e)
+        // The whole city stands on a slab that glows at its upper edge.
+        let deep = 0.0 - std.f32.max(0.8, (d.width + d.length) * 0.022)
         let x = if l.eye.x > d.x { x1 } else { x0 }
         let z = if l.eye.z > d.z { z1 } else { z0 }
         l.quad(at(x, deep, z0), at(x, deep, z1), at(x, 0.0, z1), at(x, 0.0, z0), mut points)
-        push_faded(mut out, points, side.times(0.7).color(), side.toward(ink(ACCENT), 0.14).color())
+        push_faded(mut out, points, ink(0x07060f).color(), ink(0x3b2a86).color())
         l.quad(at(x0, deep, z), at(x1, deep, z), at(x1, 0.0, z), at(x0, 0.0, z), mut points)
-        push_faded(mut out, points, side.times(0.55).color(), side.toward(ink(ACCENT), 0.1).color())
+        push_faded(mut out, points, ink(0x06050d).color(), ink(0x2a2068).color())
     }
     l.quad(at(x0, 0.0, z0), at(x1, 0.0, z0), at(x1, 0.0, z1), at(x0, 0.0, z1), mut points)
-    push_shape(mut out, points, ground.toward(ink(0x7f9cc4), if d.depth == 0 { 0.3 } else { 0.2 }).color())
-    let e = if d.depth < 2 { 0.1f32 } else { 0.06f32 }
-    l.quad(at(x0 + e, 0.0, z0 + e), at(x1 - e, 0.0, z0 + e), at(x1 - e, 0.0, z1 - e), at(x0 + e, 0.0, z1 - e), mut points)
-    push_shape(mut out, points, ground.color())
+    push_shape(mut out, points, ink(0x0d0b1e).toward(ink(0x4a3a9c), step).color())
+    let t = std.f32.max(0.05, 1.3 / std.f32.max(scale, 1.0))
+    let strong: f32 = if d.depth == 0 { 0.9 } else if d.depth == 1 { 0.85 } else if d.depth == 2 { 0.6 } else { 0.38 }
+    push_kerb(mut out, l, (x0, x1, z0, z1), t, std.f32.min(if d.depth < 2 { 0.55 } else { 0.3 }, 8.0 / std.f32.max(scale, 1.0)), light, strong, mut points)
 }
 
 /// A plain grid that runs to the horizon, below the words of the start screen.
 fn push_horizon(mut out: Vec<ui.engine.TriInst>, w: f32, h: f32) {
     let l = (bloodverse.Camera { yaw: 0.0, pitch: 0.08, distance: 22.0 }).lens(w, h * 1.72)
     let points: Vec<f32> = []
-    let (near, far) = (ink(ACCENT).color(0.2), ink(ACCENT).color(0.0))
+    let (near, far) = (ink(VIOLET).color(0.4), ink(VIOLET).color(0.0))
     for k in 0..41u64 {
         let x = (k.to_f32() - 20.0) * 3.0
         l.quad(at(x - 0.02, 0.0, 16.0), at(x + 0.02, 0.0, 16.0), at(x + 0.02, 0.0, -50.0), at(x - 0.02, 0.0, -50.0), mut points)
@@ -145,11 +233,30 @@ fn push_horizon(mut out: Vec<ui.engine.TriInst>, w: f32, h: f32) {
     }
     for k in 0..22u64 {
         let z = 16.0 - k.to_f32() * 3.0
-        let c = ink(ACCENT).color(0.2 * (1.0 - k.to_f32() / 22.0))
+        let c = ink(VIOLET).color(0.4 * (1.0 - k.to_f32() / 22.0))
         l.quad(at(-60.0, 0.0, z), at(60.0, 0.0, z), at(60.0, 0.0, z - 0.04), at(-60.0, 0.0, z - 0.04), mut points)
         push_shape(mut out, points, c)
     }
 }
+
+/// Two rows of far buildings on the horizon of the start screen. They stand for nothing and carry no names.
+fn push_skyline(mut out: Vec<ui.engine.TriInst>, w: f32, h: f32) {
+    let l = (bloodverse.Camera { yaw: 0.0, pitch: 0.08, distance: 22.0 }).lens(w, h * 1.72)
+    let points: Vec<f32> = []
+    for row in 0..2u64 {
+        for k in 0..SKYLINE {
+            let side = k.to_f32() - (SKYLINE - 1).to_f32() / 2.0
+            let chance = (k * k * 7 + k * 13 + row * 29) % 17
+            if chance % 5 == 4 { continue }
+            // Lower in the middle, where the words are.
+            let tall = 0.5 + chance.to_f32() * 0.16 * clamp01(0.25 + side.abs() / 20.0)
+            let b = bloodverse.Building { what: .Cluster { folder: 0 }, files: 0, x: side * 1.7 + row.to_f32() * 0.8, z: -52.0 + row.to_f32() * 6.0, width: 1.15, height: tall }
+            let look = if chance % 6 == 1 { shining() } else { dark(ink(if chance % 2 == 0 { ACCENT } else { 0xa67bffu64 })) }
+            push_box(mut out, l, b, tall, look.hazed(if row == 0 { 0.38 } else { 0.15 }), 20.0, k, mut points)
+        }
+    }
+}
+const SKYLINE: u64 = 46
 
 /// A sign above a building: a triangle for new, a disc for modified, a diamond for a problem.
 fn push_mark(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, mark: Mark) {
@@ -173,65 +280,102 @@ fn push_mark(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, mark: Mark) {
     }
 }
 
-/// A curve from the importing building to the imported one, with an arrow at the end.
-fn push_arc(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, a: bloodverse.Building, b: bloodverse.Building, c: Ink, alpha: f32) {
+/// A cable of light from the importing building to the imported one, with an arrow at the end.
+fn push_arc(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, a: bloodverse.Building, b: bloodverse.Building, c: (Ink, Ink), alpha: f32, thick: bool) {
     let (dx, dz) = (b.x - a.x, b.z - a.z)
     let top = std.f32.max(a.height, b.height) * 1.6 + 1.0 + (dx * dx + dz * dz).sqrt() * 0.45
-    let from: Option<(f32, f32, f32)> = .None
-    let tail: (f32, f32) = (0.0f32, 0.0f32)
+    // Points that can be seen, each with how far along the cable it is.
+    let run: Vec<(f32, f32, f32)> = []
     for k in 0..ARC_STEPS + 1 {
         let t = k.to_f32() / ARC_STEPS.to_f32()
         let (p, q, r) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t)
-        let here = l.point(at(a.x + dx * t, a.height * p + top * q + b.height * r, a.z + dz * t))
-        if here is .Some(e) { if from is .Some(s) {
-            let (ux, uy) = (e.0 - s.0, e.1 - s.1)
-            let len = (ux * ux + uy * uy).sqrt()
-            if len > 0.01 {
-                let (nx, ny) = (0.0 - uy / len * 0.9, ux / len * 0.9)
-                let ink_here = c.color(alpha * (0.3 + 0.7 * t))
-                push_triangle(mut out, (s.0 + nx, s.1 + ny), (e.0 + nx, e.1 + ny), (e.0 - nx, e.1 - ny), ink_here, ui.engine.TRI_SHARP_CA)
-                push_triangle(mut out, (s.0 + nx, s.1 + ny), (e.0 - nx, e.1 - ny), (s.0 - nx, s.1 - ny), ink_here, ui.engine.TRI_SHARP_AB)
-                tail = (ux / len, uy / len)
-            }
-        } }
-        from = here
+        if l.point(at(a.x + dx * t, a.height * p + top * q + b.height * r, a.z + dz * t)) is .Some(e) { run.push((e.0, e.1, t)) } else {
+            push_cable(mut out, run, c, alpha, thick)
+            run.clear()
+        }
     }
-    if from is .Some(e) {
-        let (ux, uy) = tail
-        push_triangle(mut out, (e.0, e.1), (e.0 - ux * 9.0 - uy * 4.5, e.1 - uy * 9.0 + ux * 4.5), (e.0 - ux * 9.0 + uy * 4.5, e.1 - uy * 9.0 - ux * 4.5), c.color(alpha), 0u32)
+    push_cable(mut out, run, c, alpha, thick)
+    if run.len() < 2 { return }
+    let (s, e) = (run[run.len() - 2], run[run.len() - 1])
+    let (ux, uy) = direction(s, e)
+    if thick { push_light(mut out, e.0, e.1, 10.0, 10.0, c.1, alpha * 0.16) }
+    push_triangle(mut out, (e.0, e.1), (e.0 - ux * 9.0 - uy * 4.5, e.1 - uy * 9.0 + ux * 4.5), (e.0 - ux * 9.0 + uy * 4.5, e.1 - uy * 9.0 - ux * 4.5), c.1.toward(ink(0xffffff), 0.3).color(alpha), 0u32)
+}
+
+fn direction(s: (f32, f32, f32), e: (f32, f32, f32)) -> (f32, f32) {
+    let (x, y) = (e.0 - s.0, e.1 - s.1)
+    let len = std.f32.max((x * x + y * y).sqrt(), 0.001)
+    (x / len, y / len)
+}
+
+/// One unbroken piece of a cable. Neighbouring parts share their corners, so tight bends have no gaps.
+fn push_cable(mut out: Vec<ui.engine.TriInst>, run: Vec<(f32, f32, f32)>, c: (Ink, Ink), alpha: f32, thick: bool) {
+    if run.len() < 2 { return }
+    let last = run.len() - 1
+    // Across the cable at each point: square to the line between its two neighbours.
+    let across: Vec<(f32, f32)> = []
+    for k in 0..run.len() {
+        let d = direction(run[if k > 0 { k - 1 } else { 0 }], run[std.num.min(k + 1, last)])
+        across.push((0.0 - d.1, d.0))
+    }
+    let bands: u64 = if thick { 4 } else { 1 }
+    for band in 0..bands {
+        for k in 0..last {
+            let (s, e, m, n) = (run[k], run[k + 1], across[k], across[k + 1])
+            let color = c.0.toward(c.1, e.2)
+            let strong = alpha * (0.45 + 0.55 * e.2)
+            // The light on both sides, then the cable, then its white core.
+            let (from, to, near, far) = if !thick { (-0.8f32, 0.8f32, color.color(strong), color.color(strong)) } else {
+                match band {
+                    0 => (0.0f32, 9.0f32, color.color(strong * 0.26), color.color(0.0)), 1 => (0.0f32, -9.0f32, color.color(strong * 0.26), color.color(0.0)),
+                    2 => (-1.9f32, 1.9f32, color.color(strong), color.color(strong)),
+                    _ => (-0.6f32, 0.6f32, color.toward(ink(0xffffff), 0.75).color(strong), color.toward(ink(0xffffff), 0.75).color(strong)),
+                }
+            }
+            let (p, q) = ((s.0 + m.0 * from, s.1 + m.1 * from), (e.0 + n.0 * from, e.1 + n.1 * from))
+            let (r, o) = ((e.0 + n.0 * to, e.1 + n.1 * to), (s.0 + m.0 * to, s.1 + m.1 * to))
+            // Only the long edges of the cable itself are softened.
+            let soft = !thick || band > 1
+            let first = ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA | (if soft { 0u32 } else { ui.engine.TRI_SHARP_AB })
+            let second = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA | (if soft { 0u32 } else { ui.engine.TRI_SHARP_BC })
+            out.push(ui.engine.tri_inst(p.0, p.1, q.0, q.1, r.0, r.1, near, near, far, 1.0, ui.engine.NO_CLIP, first))
+            out.push(ui.engine.tri_inst(p.0, p.1, r.0, r.1, o.0, o.1, near, far, far, 1.0, ui.engine.NO_CLIP, second))
+        }
     }
 }
 
-/// The colour of a building before light falls on it.
-fn State.building_ink(s: State, w: World, b: u64, needle: str) -> Ink {
+/// How a building looks right now: by language or Git state, and by what is selected or searched for.
+fn State.look_of(s: State, w: World, b: u64, needle: str) -> Look {
     let what = w.city.buildings[b].what
     let plain = match what {
-        .File { node } => if s.paint == 0 { ink(language_ink(language_of(w.model.graph.nodes[node]))) } else { ink(0x59636f) },
-        .Cluster { .. } | .More { .. } => ink(0x56616e),
+        .File { node } => ink(language_ink(language_of(w.model.graph.nodes[node])))
+        .Cluster { .. } | .More { .. } => ink(0x8d86c4),
     }
-    if s.paint == 1 && w.building_marks[b] != Mark.Nothing { plain = ink(w.building_marks[b].ink()) }
-    let faded = plain.toward(ink(0x232a33), 0.78)
     if s.selected is .Some(chosen) {
-        if w.at[chosen] == Option.Some(b) { return ink(0xf4f7fa) }
-        let .File { node } = what else { return faded }
-        if s.depth[node] > 0 { return if s.depth[node] == 1 { ink(INCOMING) } else { ink(INCOMING).toward(ink(0x232a33), 0.45) } }
-        for e in w.model.out_edges[chosen] { if w.model.target_of(e) == node { return ink(ACCENT) } }
-        return faded
+        if w.at[chosen] == Option.Some(b) { return white_hot() }
+        let .File { node } = what else { return dimmed(plain) }
+        if s.depth[node] == 1 { return filled(ink(INCOMING)) }
+        if s.depth[node] > 1 { return dark(ink(INCOMING)) }
+        for e in w.model.out_edges[chosen] { if w.model.target_of(e) == node { return filled(ink(ACCENT)) } }
+        return dimmed(plain)
     }
     if s.filtering() {
         let hit = match what { .File { node } => s.matches(w.model.graph.nodes[node], needle), .Cluster { .. } | .More { .. } => false }
-        if !hit { return faded }
+        if !hit { return dimmed(plain) }
+        if s.paint == 0 { return filled(plain) }
     }
-    plain
+    if s.paint == 1 { return if w.building_marks[b] != Mark.Nothing { filled(ink(w.building_marks[b].ink())) } else { dark(ink(0x6b659c)) } }
+    if w.lit[b] { shining() } else { dark(plain) }
 }
 
-/// The imports to draw: those of the selected file, or all of them when asked.
-fn State.arc_list(s: State, w: World) -> Vec<(u64, Ink)> {
-    let out: Vec<(u64, Ink)> = []
+/// The imports to draw: those of the selected file, or all of them when asked. A cable goes from its first colour to its second.
+fn State.arc_list(s: State, w: World) -> Vec<(u64, (Ink, Ink))> {
+    let out: Vec<(u64, (Ink, Ink))> = []
+    let (cyan, pink) = (ink(ACCENT), ink(INCOMING))
     if s.selected is .Some(n) {
-        for e in w.model.out_edges[n] { out.push((e, ink(ACCENT))) }
-        for e in w.model.in_edges[n] { out.push((e, ink(INCOMING))) }
-    } else if s.arcs { for e in 0..w.model.graph.edges.len() { out.push((e, ink(ACCENT))) } }
+        for e in w.model.out_edges[n] { out.push((e, (cyan, cyan))) }
+        for e in w.model.in_edges[n] { out.push((e, (pink, pink))) }
+    } else if s.arcs { for e in 0..w.model.graph.edges.len() { out.push((e, (cyan, pink))) } }
     if out.len() > MOST_ARCS { out.truncate(MOST_ARCS) }
     out
 }
@@ -242,11 +386,11 @@ pub fn State.redraw(mut s: State) {
     out.clear()
     let labels: Vec<Label> = []
     push_sky(mut out, s.pane_w(), s.pane_h())
-    if s.world.is_none() { push_horizon(mut out, s.pane_w(), s.pane_h()) }
+    if s.world.is_none() { push_horizon(mut out, s.pane_w(), s.pane_h()); push_skyline(mut out, s.pane_w(), s.pane_h()) }
     if s.world is .Some(w) {
         let l = s.lens()
         let points: Vec<f32> = []
-        for d in w.city.districts { push_district(mut out, l, d, mut points) }
+        for d in w.city.districts { push_district(mut out, l, d, (l.point(at(d.x, 0.0, d.z)) ?? (0.0, 0.0, 12.0)).2, mut points) }
         let order: Vec<(u64, f32, (f32, f32, f32))> = []
         for i in bloodverse.paint_order(w.city, l.eye) {
             let b = w.city.buildings[i]
@@ -256,19 +400,29 @@ pub fn State.redraw(mut s: State) {
             if p.2 > 0.0 && (p.0 + room < 0.0 || p.0 - room > s.pane_w() || p.1 + room < 0.0 || p.1 - room > s.pane_h()) { continue }
             order.push((i, b.height * s.grown(w.city, b), p))
         }
-        for o in order { push_shadow(mut out, l, w.city.buildings[o.0], o.1, mut points) }
         let needle = s.needle()
+        let looks = [s.look_of(w, o.0, needle) for o in order]
+        // Lit buildings throw their light on the ground before anything stands on it.
+        for i in 0..order.len() {
+            let (_, h, p) = order[i]
+            if !looks[i].lit || h < 0.01 || p.2 <= 0.0 { continue }
+            push_light(mut out, p.0, p.1, p.2 * 2.1, p.2 * 1.3, looks[i].high.toward(ink(VIOLET), 0.4), 0.34)
+        }
         let middle = s.camera.distance
-        for o in order {
-            let (i, h, p) = o
+        for k in 0..order.len() {
+            let (i, h, p) = order[k]
             if h < 0.01 { continue }
             let b = w.city.buildings[i]
-            let c = s.building_ink(w, i, needle)
-            let paint = if s.hover == Option.Some(i) { c.toward(ink(0xffffff), 0.35) } else { c }
             let (dx, dz) = (b.x - l.eye.x, b.z - l.eye.z)
             let away = (dx * dx + dz * dz + l.eye.y * l.eye.y).sqrt()
-            let haze = clamp01((away - middle) / middle) * 0.6
-            push_box(mut out, l, b, h, Coat { ink: paint, haze, scale: p.2, windows: p.2 > WINDOW_SCALE && h > 0.9 }, i, mut points)
+            let look = looks[k].hazed(clamp01((away - middle) / middle) * 0.55)
+            if s.hover == Option.Some(i) { look = Look { edge: ink(0xffffff), low: look.low.toward(look.edge, 0.2), high: look.high.toward(look.edge, 0.45), lit: look.lit, dim: false } }
+            if look.lit && p.2 > 0.0 {
+                // The air around a lit tower glows too.
+                let .Some(mid) = l.point(at(b.x, h * 0.55, b.z)) else { continue }
+                push_light(mut out, mid.0, mid.1, mid.2 * 1.5, mid.2 * (0.7 + h * 0.5), look.high.toward(ink(VIOLET), 0.5), 0.2)
+            }
+            push_box(mut out, l, b, h, look, p.2, i, mut points)
         }
         for b in 0..w.city.buildings.len() {
             if s.rising() || w.building_marks[b] == Mark.Nothing { continue }
@@ -276,11 +430,12 @@ pub fn State.redraw(mut s: State) {
             if l.point(at(h.x, h.height, h.z)) is .Some(p) { if p.2 > 5.0 { push_mark(mut out, p.0, p.1 - 10.0, w.building_marks[b]) } }
         }
         let arcs = s.arc_list(w)
-        let alpha: f32 = if arcs.len() > 60 { 0.45 } else { 0.95 }
+        let few = arcs.len() <= 60
+        let alpha: f32 = if few { 0.95 } else { 0.4 }
         for a in arcs {
             let .Some(from) = w.at[w.model.source_of(a.0)] else { continue }
             let .Some(to) = w.at[w.model.target_of(a.0)] else { continue }
-            if from != to { push_arc(mut out, l, w.city.buildings[from], w.city.buildings[to], a.1, alpha) }
+            if from != to { push_arc(mut out, l, w.city.buildings[from], w.city.buildings[to], a.1, alpha, few) }
         }
         if !s.rising() { labels = place_labels(w, l, s.pane_w(), s.pane_h()) }
     }

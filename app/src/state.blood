@@ -40,6 +40,9 @@ pub struct World {
     /// The state of each node, and the most serious state in each building.
     pub marks: Vec<Mark>,
     pub building_marks: Vec<Mark>,
+    /// The buildings that shine, and whether that is for their importers or only for their length.
+    pub lit: Vec<bool>,
+    pub lit_by_imports: bool,
     /// Languages by number of files.
     pub languages: Vec<(str, u64)>,
     pub git_reason: str,
@@ -132,7 +135,27 @@ pub fn make_world(move graph: bloodverse.Graph, move git_reason: str, millisecon
     }
     let languages: Vec<(str, u64)> = [(k.clone(), counts.lookup(k) ?? 0) for k in counts.keys_view()]
     languages.sort_by({ (a: (str, u64), b: (str, u64)) -> Ordering => if a.1 != b.1 { b.1.cmp(a.1) } else { a.0.cmp(b.0) } })
-    World { model, city, at, marks, building_marks, languages, git_reason, milliseconds }
+    // A few imports in a project that is mostly in other languages say little about the whole.
+    let lit_by_imports = model.graph.edges.len() * 3 > model.graph.stats.files
+    let lit = lit_buildings(model, city, lit_by_imports)
+    World { model, city, at, marks, building_marks, lit, lit_by_imports, languages, git_reason, milliseconds }
+}
+
+/// One file in this many shines.
+const LIT_SHARE: u64 = 7
+
+/// The most imported files, or the longest ones in a project whose imports are not known.
+fn lit_buildings(m: bloodverse.Model, city: bloodverse.City, by_imports: bool) -> Vec<bool> {
+    let order: Vec<(u64, u64)> = []
+    for b in 0..city.buildings.len() {
+        let .File { node } = city.buildings[b].what else { continue }
+        let worth = if by_imports { m.in_edges[node].len() } else { m.graph.nodes[node].loc ?? 0 }
+        if worth > 0 { order.push((worth, b)) }
+    }
+    order.sort_by({ (a: (u64, u64), b: (u64, u64)) -> Ordering => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) } })
+    let out: Vec<bool> = Vec.filled(city.buildings.len(), false)
+    for i in 0..std.num.min(order.len(), city.buildings.len() / LIT_SHARE + 1) { out[order[i].1] = true }
+    out
 }
 
 /// Shows a finished scan. The view, the open folders and the selection stay as they were.

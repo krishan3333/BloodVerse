@@ -36,7 +36,7 @@ signatures. Run them inside `app/` to see the `ui` packages.
 | First scan | 0.22 s | 0.44 s |
 | Scan after one change | 0.17 to 0.31 s | 0.51 s |
 | Index and layout | 1 ms | 10 ms |
-| Preparing one picture | 0.6 ms | 0.8 ms |
+| Preparing one picture | 0.7 ms | 0.7 ms |
 
 With 10,000 files open, the window used 324 MB and about 1% of one processor core when idle. The earlier web
 version took 1.7 s and 12.3 s for the first scan.

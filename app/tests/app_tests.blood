@@ -268,3 +268,15 @@ test "an opened project rises once, and using it ends the animation" {
 test "large numbers are grouped" {
     assert grouped(7) == "7" && grouped(999) == "999" && grouped(3134) == "3,134" && grouped(1234567) == "1,234,567"
 }
+
+test "the most imported files are lit, or the longest ones when imports say little" {
+    let w = demo()?
+    assert w.lit_by_imports
+    let .Some(read_me) = w.at[w.model.find("readme.md") ?? 0] else { assert false; return }
+    let lit: u64 = 0
+    for b in w.lit { if b { lit += 1 } }
+    assert lit == 1 && !w.lit[read_me]
+    let plain = world_of([file("a.py", "python", 40), file("b.py", "python", 900), file("c.py", "python", 300)], [])?
+    let .Some(longest) = plain.at[plain.model.find("b.py") ?? 0] else { assert false; return }
+    assert !plain.lit_by_imports && plain.lit[longest]
+}
