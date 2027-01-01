@@ -3,7 +3,7 @@
 BloodVerse turns a project folder into a **3D city**. Each building represents a file, and each block
 groups files in a folder. Select a building to read its source and see which files depend on it.
 
-[![Watch the 48-second BloodVerse tour showing a project as a 3D city](docs/images/tour.webp)](docs/videos/bloodverse.mp4?raw=true)
+[![Watch the 48-second BloodVerse tour of a neon city with glowing towers and import connections](docs/images/tour.webp)](docs/videos/bloodverse.mp4?raw=true)
 
 [Watch or download the tour](docs/videos/bloodverse.mp4?raw=true) · [MP4 file](docs/videos/bloodverse.mp4) · 48 seconds · 1080p · 9.6 MB
 
@@ -47,7 +47,9 @@ bin\bloodverse.exe fixtures\mixed-repo
 | In the tour | What to do |
 | --- | --- |
 | 0:07 · Explore | Drag to rotate and scroll to zoom. Taller buildings have more lines. Click a language to filter the view. |
-| 0:12 · Trace imports | Choose **Show imports** for the whole city. Select a file to see its imports in blue and its direct importers in orange. |
+| 0:10 · Read the lights | Check **Signs** in the **Language** view. In this project, glowing towers mark the most imported files. When BloodVerse finds few imports, it highlights the longest files instead. |
+| 0:12 · Trace imports | Choose **Show imports** to see connections across the city. Select a file to see what it imports in **cyan** and which files import it in **pink**. |
+| 0:15 · Find a file | Press **Ctrl+F** and search for a path. Selecting `pricing.ts` in the demo highlights its tower in white and dims unrelated files. |
 | 0:23 · Plan tests | Follow the paths in **May also be affected** to find indirect dependencies and decide which tests to run. |
 | 0:31 · Review Git changes | Open **Changes** to list changed paths. Switch **Colour by** to **Git status** to locate them in the city. |
 | 0:37 · Follow edits | Save in your editor. While watching for changes, BloodVerse refreshes the view and keeps your selection if the file still exists. |
@@ -61,7 +63,7 @@ Red diamonds flag structural errors or Git conflicts.
 
 ![The three.js file tree, city and project totals](docs/images/city.png)
 
-![One file selected, with its importers in orange](docs/images/impact.png)
+![FileLoader.js selected in white, with its direct importers in pink and its imports in cyan](docs/images/impact.png)
 
 </details>
 
@@ -99,8 +101,8 @@ The last command returns one direct importer and two indirect importers, matchin
 | Blood | Outline |
 | Everything else | Size, lines, language, Git status |
 
-The default scan stops at 10,000 files. The city displays up to 1,000 buildings and 400 arrows.
-Large folders can appear as a single grey block. You can still search for individual scanned files.
+The default scan stops at 10,000 files. The city displays up to 1,000 buildings and 400 import connections.
+Large folders can appear as a single block. You can still search for individual scanned files.
 See [limits](docs/limitations.md) for details.
 
 ## Safety
