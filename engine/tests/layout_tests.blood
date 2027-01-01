@@ -63,6 +63,18 @@ test "a large project becomes clusters within the budget, and every file has a b
     for n in 0..m.graph.nodes.len() { assert at[n].is_some() == (m.graph.nodes[n].kind == "file") }
 }
 
+test "blocks are packed closely, and the whole city is near a square" {
+    // One deep folder beside many shallow ones used to leave half of the ground empty.
+    let names: Vec<str> = ["deep/f$i.ts" for i in 0..300u64]
+    for d in 0..30u64 { for f in 0..1 + d % 7 { names.push("s$d/f$f.ts") } }
+    let c = layout_city(model_of(names)?, BUDGET)
+    let long = std.f32.max(c.width, c.length) / std.f32.min(c.width, c.length)
+    assert long < 1.5
+    let used: f32 = 0.0
+    for d in c.districts { if d.depth == 1 { used += d.width * d.length } }
+    assert used / (c.width * c.length) > 0.6
+}
+
 test "many files in the root, and an empty project" {
     let flat: Vec<str> = ["f$i.ts" for i in 0..500u64]
     let c = layout_city(model_of(flat)?, 100)

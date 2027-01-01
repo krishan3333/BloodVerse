@@ -12,7 +12,7 @@ foreach ($name in $programs.Keys) {
     & blood build $programs[$name] -o "bin/$name.exe" --db .bloodverse/stores/programs
     if ($LASTEXITCODE -ne 0) { throw "$name did not build" }
 }
-# Marks the window program as one without a console. Blood 0.0.26 has no option for this.
+# Marks the window program as one without a console. Blood's link flag for this would also change the command line.
 $path = Join-Path $PSScriptRoot 'bin/bloodverse.exe'
 $bytes = [IO.File]::ReadAllBytes($path)
 $header = [BitConverter]::ToInt32($bytes, 0x3C)

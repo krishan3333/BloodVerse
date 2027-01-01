@@ -4,6 +4,7 @@
 - Tested on Windows 11 only. Linux and macOS are untested.
 - Blood describes the Windows side of its `ui` library as experimental.
 - Names and states are given to the system's accessibility layer, but no screen reader has been tried.
+- A folder cannot be dropped on the window, because Blood's `ui` does not pass drops on. It can be dropped on `bloodverse.exe`.
 - The programs are not signed. Windows may warn about them, and may be slow the first time they open new files.
 
 **JavaScript and TypeScript**

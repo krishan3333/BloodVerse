@@ -21,7 +21,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 bin\bloodverse.exe "C:\path\to\project"
 ```
 
-Without a folder, the window opens empty and **Open folder** asks for one.
+Without a folder, the window opens on a start screen, and **Open folder** asks for one.
 
 ## Use
 

@@ -18,7 +18,7 @@ to `4bbdcbf`).
 | 4 Live updates and hardening | Done |
 | 5 Release readiness | Done, except for the points below |
 
-`test.ps1`: lint (one advice, a false positive), 54 core tests and 14 app tests pass, also in a fresh clone. Measurements are in `docs/toolchain.md`.
+`test.ps1`: lint (one advice, a false positive), 56 core tests and 17 app tests pass. Measurements are in `docs/toolchain.md`.
 
 ## Not done
 
@@ -33,6 +33,9 @@ to `4bbdcbf`).
 - Secret-looking names are counted, never shown.
 - Programs are started by absolute path, never from the opened folder.
 - PowerShell is used only to start the build and the tests.
+
+- An opened project rises once. The animation is off when Windows' animation effects are off, and ends when the city is used.
+- The view fits the city to the window until the person moves it.
 
 ## Ideas
 

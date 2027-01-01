@@ -24,7 +24,8 @@ signatures. Run them inside `app/` to see the `ui` packages.
   the container that was just closed, so it comes after.
 - `View.canvas` holds 128 triangles. `View.tris` takes any number.
 - `Shell.fd` does not wake a window on Windows. A short `set_idle_wait_ms` and a channel do the job without redrawing.
-- There is no option for a program without a console. `build.ps1` sets that one byte in the finished file.
+- A package can ask for programs without a console with the link flag `-Wl,/SUBSYSTEM:WINDOWS`. It is for the whole
+  package, and `app` also holds the command line, so `build.ps1` sets that one byte in the finished window program.
 
 ## Measured
 
@@ -35,7 +36,7 @@ signatures. Run them inside `app/` to see the `ui` packages.
 | First scan | 0.22 s | 0.44 s |
 | Scan after one change | 0.17 to 0.31 s | 0.51 s |
 | Index and layout | 1 ms | 10 ms |
-| Preparing one picture | 0.2 to 0.4 ms | 0.2 ms |
+| Preparing one picture | 0.6 ms | 0.8 ms |
 
 With 10,000 files open, the window used 324 MB and about 1% of one processor core when idle. The earlier web
 version took 1.7 s and 12.3 s for the first scan.

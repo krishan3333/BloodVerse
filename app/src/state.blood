@@ -83,6 +83,11 @@ pub struct State {
     pub labels: Vec<Label> = [],
     pub wants: Vec<Want> = [],
     pub focus_search: bool = false,
+    /// The view still shows the whole city, so it follows the size of the window.
+    pub fitted: bool = true,
+    /// Whether an opened project rises out of the ground, and how far it has come.
+    pub animate: bool = false,
+    pub risen: f32 = 1.0,
 }
 
 pub fn new_list(count: u64, row: f32, view: f32) -> ui.VList {
@@ -92,11 +97,16 @@ pub fn new_list(count: u64, row: f32, view: f32) -> ui.VList {
 /// The side panels give way in a small window, so that the city keeps some room.
 pub fn State.left_w(s: State) -> f32 { std.f32.min(LEFT, std.f32.max(200.0, s.w * 0.22)) }
 pub fn State.right_w(s: State) -> f32 { std.f32.min(RIGHT, std.f32.max(240.0, s.w * 0.28)) }
-pub fn State.pane_w(s: State) -> f32 { std.f32.max(120.0, s.w - s.left_w() - s.right_w()) }
+/// Before a project is shown, the start screen has the whole width.
+pub fn State.pane_w(s: State) -> f32 { if s.world.is_none() { s.w } else { std.f32.max(120.0, s.w - s.left_w() - s.right_w()) } }
 pub fn State.narrow(s: State) -> bool { s.w < 950.0 }
 pub fn State.pane_h(s: State) -> f32 { std.f32.max(120.0, s.h - TOP - BOTTOM) }
 pub fn State.source_h(s: State) -> f32 { std.f32.max(80.0, s.pane_h() * 0.45) }
-pub fn State.lens(s: State) -> bloodverse.Lens { s.camera.lens(s.pane_w(), s.pane_h()) }
+pub fn State.lens(s: State) -> bloodverse.Lens {
+    let c = s.camera
+    if s.rising() { c.yaw -= SWING * (1.0 - eased(s.risen)) }
+    c.lens(s.pane_w(), s.pane_h())
+}
 
 pub fn git_of(n: bloodverse.Node) -> str { n.gitStatus.clone() ?? "" }
 pub fn language_of(n: bloodverse.Node) -> str { n.language.clone() ?? "unknown" }
@@ -130,10 +140,13 @@ pub fn State.show(mut s: State, move world: World, changed: u64) {
     let kept: str = if s.world is .Some(w) { if s.selected is .Some(n) { w.model.graph.nodes[n].path.clone() } else { "" } } else { "" }
     let fresh = s.world.is_none()
     let found = world.model.find(kept)
-    if fresh { s.camera = bloodverse.Camera.showing(world.city, s.pane_w(), s.pane_h()) }
     s.notice = if changed > 0 { "${plural(changed, "file", "files")} changed" } else { "" }
     if !kept.is_empty() && found.is_none() { s.notice = "$kept was deleted" }
     s.world = .Some(move world)
+    if fresh {
+        s.fit()
+        s.risen = if s.animate { 0.0 } else { 1.0 }
+    }
     s.phase = .Ready
     s.busy = false
     s.hover = .None
@@ -143,6 +156,13 @@ pub fn State.show(mut s: State, move world: World, changed: u64) {
     if found is .Some(n) { s.select(n) } else { s.preview = .None }
     s.fill_list()
     s.redraw()
+}
+
+/// Shows the whole city. It is called after the world is set, because the side panels take room then.
+pub fn State.fit(mut s: State) {
+    let (w, h) = (s.pane_w(), s.pane_h())
+    if s.world is .Some(world) { s.camera = bloodverse.Camera.showing(world.city, w, h) }
+    s.fitted = true
 }
 
 /// A scan found nothing new.
@@ -288,8 +308,14 @@ fn State.click(mut s: State, x: f32, y: f32) {
     s.fill_list()
 }
 
+/// Whether a message shows that the person has started to use the city.
+fn takes_over(m: Msg) -> bool {
+    match m { .Press { .. } | .Turn { .. } | .Zoom { .. } | .Select { .. } | .ResetView => true, _ => false }
+}
+
 pub fn update(mut s: State, move m: Msg) {
     s.focus_search = false
+    if s.rising() && takes_over(m) { s.risen = 1.0; s.redraw() }
     match move m {
         .PickFolder => { s.wants.push(.PickFolder); return }
         .Export => { if s.world.is_some() { s.wants.push(.Export) }; return }
@@ -301,7 +327,7 @@ pub fn update(mut s: State, move m: Msg) {
         .ShowAll => { s.show_all = true; return }
         .Hover { at } => { s.hover = at; return }
         .Press { x, y, pan } => { s.grab = .Some(Grab { x, y, from_x: x, from_y: y, pan }); return }
-        .ResetView => { if s.world is .Some(w) { s.camera = bloodverse.Camera.showing(w.city, s.pane_w(), s.pane_h()) } }
+        .ResetView => s.fit()
         .Clear => { if s.selected.is_some() { s.clear_selection() } else { s.search = ""; s.language = "" }; s.fill_list() }
         .Search { text } => { s.search = text; s.fill_list() }
         .Language { name } => { s.language = if s.language == name { "" } else { name }; s.fill_list() }
@@ -319,12 +345,14 @@ pub fn update(mut s: State, move m: Msg) {
         .Select { node } => {
             s.select(node)
             s.fill_list()
+            s.fitted = false
             if s.world is .Some(w) { if w.at[node] is .Some(b) { s.camera.look_at(w.city.buildings[b]) } }
         }
         .Move { x, y } => {
             let .Some(g) = s.grab else { return }
             let far = (x - g.from_x).abs() + (y - g.from_y).abs() > 4.0
             if !g.moved && !far { return }
+            s.fitted = false
             let height = s.pane_h()
             if s.world is .Some(w) { if g.pan { s.camera.pan(x - g.x, y - g.y, height, w.city) } else { s.camera.turn(x - g.x, y - g.y) } }
             s.grab = .Some(Grab { x, y, from_x: g.from_x, from_y: g.from_y, pan: g.pan, moved: true })
@@ -335,12 +363,13 @@ pub fn update(mut s: State, move m: Msg) {
             s.grab = .None
             if !g.moved && !g.pan { s.click(x, y) }
         }
-        .Turn { dx, dy } => s.camera.turn(dx, dy)
-        .Zoom { amount } => { if s.world is .Some(w) { s.camera.zoom(amount, w.city) } }
+        .Turn { dx, dy } => { s.fitted = false; s.camera.turn(dx, dy) }
+        .Zoom { amount } => { s.fitted = false; if s.world is .Some(w) { s.camera.zoom(amount, w.city) } }
         .Resized { w, h } => {
             if w == s.w && h == s.h { return }
             s.w = w
             s.h = h
+            if s.fitted { s.fit() }
             s.fill_list()
             let at = s.source.offset()
             let lines: u64 = if s.preview is .Some(p) { p.lines.len() } else { 0 }

@@ -1,0 +1,44 @@
+namespace app
+
+// The opening animation: buildings rise, from the middle of the city outward, while the view turns in.
+
+const RISE_MS: f32 = 1100.0
+/// How much later the edge of the city starts than its middle.
+const SPREAD: f32 = 0.45
+/// How far the view turns while the buildings rise.
+const SWING: f32 = 0.5
+
+const SPI_GETCLIENTAREAANIMATION: u32 = 4162u32
+
+extern service WindowsSettings {
+    @target(os = "windows")
+    fn read(action: u32, param: u32, mut value: i32, flags: u32) -> i32 = "SystemParametersInfoW"
+}
+
+/// Whether the person left animation effects on in the system's settings.
+fn animations_wanted() -> bool needs { WindowsSettings } {
+    if !(std.os.target() is .Windows) { return true }
+    let on: i32 = 1
+    WindowsSettings.read(SPI_GETCLIENTAREAANIMATION, 0u32, mut on, 0u32) == 0i32 || on != 0i32
+}
+
+fn clamp01(v: f32) -> f32 { std.f32.max(0.0, std.f32.min(1.0, v)) }
+/// Fast at first, then slower and slower.
+fn eased(t: f32) -> f32 { let u = 1.0 - clamp01(t); 1.0 - u * u * u }
+
+pub fn State.rising(s: State) -> bool { s.risen < 1.0 }
+
+/// Moves the animation on. `ms` is the time since it started.
+pub fn State.rise_to(mut s: State, ms: f32) {
+    if !s.rising() { return }
+    s.risen = clamp01(ms / RISE_MS)
+    s.redraw()
+}
+
+/// The height of a building at this moment, as a part of its full height.
+fn State.grown(s: State, c: bloodverse.City, b: bloodverse.Building) -> f32 {
+    if !s.rising() { return 1.0 }
+    let reach = (c.width * c.width + c.length * c.length).sqrt() / 2.0 + 0.001
+    let late = clamp01((b.x * b.x + b.z * b.z).sqrt() / reach) * SPREAD
+    eased((s.risen - late) / (1.0 - SPREAD))
+}

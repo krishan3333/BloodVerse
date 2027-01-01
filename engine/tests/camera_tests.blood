@@ -44,6 +44,14 @@ test "picking finds the building in front, from every side" {
 
 test "buildings are drawn furthest first, and each one once" {
     let c = layout_city(model_of(many(7, 40))?, 150)
+    check_order(c)
+    // Uneven folders stand behind each other in columns.
+    let names: Vec<str> = ["deep/f$i.ts" for i in 0..90u64]
+    for d in 0..14u64 { for f in 0..1 + d % 6 { names.push("s$d/t${f % 2}/f$f.ts") } }
+    check_order(layout_city(model_of(names)?, BUDGET))
+}
+
+fn check_order(c: City) {
     for turn in 0..16u64 {
         let l = (Camera { yaw: turn.to_f32() * 0.41, pitch: 0.5, distance: 30.0, x: 4.0, z: -3.0 }).lens(900.0, 700.0)
         let order = paint_order(c, l.eye)
@@ -60,6 +68,18 @@ test "buildings are drawn furthest first, and each one once" {
             let apart_z = back.z + hb <= front.z - hf || back.z - hb >= front.z + hf
             assert !((hides || !apart_x) && (hides_z || !apart_z))
         } }
+    }
+}
+
+test "the whole city fits in a view of any shape" {
+    for names in [many(1, 1), many(3, 9), many(30, 30)] {
+        let city = layout_city(model_of(names)?, BUDGET)
+        for size in [(900.0f32, 700.0f32), (360.0, 500.0), (1600.0, 400.0)] {
+            let .Some(e) = Camera.showing(city, size.0, size.1).lens(size.0, size.1).edges(city) else { assert false; return }
+            assert e.0 >= 0.0 && e.1 >= 0.0 && e.2 <= size.0 && e.3 <= size.1
+            // Nothing is smaller than it has to be, unless the city is tiny.
+            assert e.2 - e.0 > size.0 * 0.7 || e.3 - e.1 > size.1 * 0.7
+        }
     }
 }
 

@@ -13,8 +13,11 @@ fn channel(v: f32) -> u8 { std.f32.max(0.0, std.f32.min(255.0, v)).to_u8() }
 pub fn Ink.color(i: Ink, alpha: f32 = 1.0) -> ui.Color { ui.Color.srgb(channel(i.r), channel(i.g), channel(i.b), alpha) }
 pub fn rgb(value: u64) -> ui.Color { ink(value).color() }
 
-pub const SKY: u64 = 0x12161c
-pub const PANEL: u64 = 0x181d24
+pub const SKY: u64 = 0x10151d
+/// The sky goes from `SKY_TOP` down to `HAZE`, and far buildings fade into the haze.
+pub const SKY_TOP: u64 = 0x0b0f16
+pub const HAZE: u64 = 0x1d2a3d
+pub const PANEL: u64 = 0x161b23
 pub const RAISED: u64 = 0x222933
 pub const LINE: u64 = 0x2c3440
 pub const TEXT: u64 = 0xe3e8ee
@@ -40,11 +43,11 @@ pub fn mark_of(git: str, has_problem: bool) -> Mark {
 
 pub fn language_ink(name: str) -> u64 {
     match name {
-        "typescript" => 0x5b8def, "javascript" => 0xcdb54a, "python" => 0x4fa08b, "blood" => 0xc9566b, "go" => 0x6fa8c9, "rust" => 0xc07f52,
-        "java" => 0xb0713f, "kotlin" => 0x9a78d0, "swift" => 0xd6795a, "c" => 0x7d8fb3, "cpp" => 0x8a7fc0, "csharp" => 0x7aa35a,
-        "ruby" => 0xb5525c, "php" => 0x8489bd, "vue" => 0x5fa777, "svelte" => 0xcf6b45, "css" => 0xa86fb5, "html" => 0xc4714f,
-        "markdown" => 0x8b95a1, "json" => 0x78818c, "yaml" => 0x78818c, "toml" => 0x78818c, "shell" => 0x7f9a68, "powershell" => 0x5a7fae,
-        "sql" => 0xa89163, _ => 0x68717c,
+        "typescript" => 0x4f8cff, "javascript" => 0xe9c446, "python" => 0x3fb59a, "blood" => 0xe5536f, "go" => 0x4fb9dc, "rust" => 0xd98650,
+        "java" => 0xc9803f, "kotlin" => 0xa67df0, "swift" => 0xef7f5a, "c" => 0x7f9bd1, "cpp" => 0x9a8be0, "csharp" => 0x7cba52,
+        "ruby" => 0xd0525f, "php" => 0x8b93d6, "vue" => 0x54bf82, "svelte" => 0xea6f42, "css" => 0xc06fd6, "html" => 0xe07a4c,
+        "markdown" => 0x93a4b8, "json" => 0x75849a, "yaml" => 0x75849a, "toml" => 0x75849a, "shell" => 0x86b35f, "powershell" => 0x5b8fd0,
+        "sql" => 0xc2a45c, _ => 0x667386,
     }
 }
 

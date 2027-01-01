@@ -29,9 +29,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { w: .Fill, h: .Fill, style: back }) { mut v =>
         draw_top(s, mut v)
         v.row("middle", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            draw_left(s, mut v)
+            if s.world.is_some() { draw_left(s, mut v) }
             draw_city(s, mut v)
-            draw_right(s, mut v)
+            if s.world.is_some() { draw_right(s, mut v) }
         }
         draw_bottom(s, mut v)
     }
@@ -60,10 +60,11 @@ fn draw_top(s: State, mut v: ui.View<Msg>) {
             v.spacer("gap", .Fixed(8.0), .Fill)
         }
         button(mut v, "open", "Open folder", true, .PickFolder)
-        button(mut v, "rescan", if s.busy { "Scanning…" } else { "Rescan" }, ready && !s.busy, .Rescan)
-        button(mut v, "reset", "Reset view", ready, .ResetView)
-        button(mut v, "arcs", if s.arcs { "Hide imports" } else { "Show imports" }, ready, .Arcs)
-        button(mut v, "export", "Export JSON", ready, .Export)
+        if !ready { return }
+        button(mut v, "rescan", if s.busy { "Scanning…" } else { "Rescan" }, !s.busy, .Rescan)
+        button(mut v, "reset", "Reset view", true, .ResetView)
+        button(mut v, "arcs", if s.arcs { "Hide imports" } else { "Show imports" }, true, .Arcs)
+        button(mut v, "export", "Export JSON", true, .Export)
         v.spacer("push", .Fill, .Fill)
         if !s.narrow() { say(mut v, "by", "Colour by", MUTED) }
         ui.kit.segments(mut v, "paint", ["Language", "Git status"], s.paint, 190.0, .Dark) { ix => .Paint { ix } }
@@ -142,7 +143,7 @@ fn draw_city(s: State, mut v: ui.View<Msg>) {
         v.tris(s.mesh)
         v.describe_label("City of files. Every file is also in the list on the left.")
         if s.world is .Some(w) {
-            let plate = v.style(ui.Style { bg: .Some(ui.Color.srgb(18u8, 22u8, 28u8, 0.72)), radius: 4.0 })
+            let plate = v.style(ui.Style { bg: .Some(ui.Color.srgb(11u8, 15u8, 22u8, 0.78)), radius: 5.0 })
             for i in 0..s.labels.len() {
                 let l = s.labels[i]
                 v.stack_ix(i, ui.Box { w: .Hug, h: .Hug, pad: pad(l.x, l.y, 0.0, 0.0) }) { mut v =>
@@ -155,9 +156,9 @@ fn draw_city(s: State, mut v: ui.View<Msg>) {
             if w.city.buildings.is_empty() { draw_centre("No files to show", "Every file here is ignored, excluded or unreadable.", mut v) }
         } else {
             match s.phase {
-                .Empty => draw_centre("Open a folder to see it as a city", "Each building is a file. Nothing leaves your computer, and no code in the folder is run.", mut v)
-                .Opening { root } => draw_centre("Reading the folder…", root, mut v)
-                .Failed { message } => draw_centre(message, "Choose another folder with Ctrl+O.", mut v)
+                .Empty => draw_start("See your project as a city", "Every building is a file, every block is a folder, and arrows show what imports what.", true, mut v)
+                .Opening { root } => draw_start("Building ${folder_name(root)}…", root, false, mut v)
+                .Failed { message } => draw_start(message, s.root, true, mut v)
                 .Ready => {}
             }
         }
@@ -185,6 +186,26 @@ fn draw_centre(title: str, body: str, mut v: ui.View<Msg>) {
     v.col("centre", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
         say(mut v, "title", title, TEXT, 18.0, ui.FACE_SEMIBOLD)
         say(mut v, "body", body, MUTED, 13.0)
+    }
+}
+
+fn folder_name(root: str) -> str {
+    let parts: Vec<str> = [p.clone() for p in root.replace("\\", "/").split("/") if !p.is_empty()]
+    if parts.is_empty() { root.clone() } else { parts[parts.len() - 1].clone() }
+}
+
+/// The screen before a project is shown.
+fn draw_start(title: str, body: str, can_open: bool, mut v: ui.View<Msg>) {
+    v.col("start", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center, pad: pad(0.0, 0.0, 0.0, 150.0) }) { mut v =>
+        say(mut v, "title", title, TEXT, 30.0, ui.FACE_SEMIBOLD)
+        v.describe_heading()
+        say(mut v, "body", body, MUTED, 14.0)
+        if can_open {
+            v.spacer("air", .Fixed(1.0), .Fixed(10.0))
+            ui.kit.button(mut v, "choose", "Open a folder", ui.kit.ButtonStyle { kind: .Primary, size: .Lg }, .Dark, .PickFolder)
+            v.spacer("air2", .Fixed(1.0), .Fixed(4.0))
+            say(mut v, "safe", "Nothing leaves your computer, and no code in the folder is run.", MUTED, 12.0)
+        }
     }
 }
 
@@ -247,11 +268,54 @@ fn sign(mut v: ui.View<Msg>, mark: Mark, what: str) {
     }
 }
 
+fn tile(mut v: ui.View<Msg>, key: str, count: u64, what: str) {
+    let st = v.style(ui.Style { bg: .Some(rgb(0x1e2530)), radius: 8.0 })
+    v.col(key, ui.Box { w: .Fill, h: .Fill, justify: .Center, pad: pad(12.0, 0.0, 8.0, 0.0), style: st }) { mut v =>
+        say(mut v, "n", grouped(count), TEXT, 18.0, ui.FACE_SEMIBOLD)
+        say(mut v, "t", what, MUTED, 11.5)
+    }
+}
+
+/// `12345` as `12,345`.
+pub fn grouped(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// One bar with the share of each language. The list below gives the numbers.
+fn draw_shares(s: State, w: World, mut v: ui.View<Msg>) {
+    let total: u64 = 0
+    for l in w.languages { total += l.1 }
+    if total == 0 { return }
+    let room = s.right_w() - 32.0
+    let round = v.style(ui.Style { bg: .Some(rgb(RAISED)), radius: 4.0, clip_children: true })
+    v.spacer("air3", .Fill, .Fixed(3.0))
+    v.row("shares", ui.Box { w: .Fixed(room), h: .Fixed(8.0), style: round }) { mut v =>
+        for i in 0..w.languages.len() {
+            let part = room * w.languages[i].1.to_f32() / total.to_f32()
+            if part < 1.0 { break }
+            let st = v.style(ui.Style { bg: .Some(rgb(language_ink(w.languages[i].0))) })
+            v.row_at("share", i, ui.Box { w: .Fixed(part), h: .Fill, style: st }) { mut v => v.spacer("s", .Fill, .Fill) }
+        }
+    }
+    v.spacer("air4", .Fill, .Fixed(3.0))
+}
+
 fn draw_overview(s: State, w: World, mut v: ui.View<Msg>) {
     let g = w.model.graph
-    say(mut v, "name", g.project.name, TEXT, 16.0, ui.FACE_SEMIBOLD)
-    fact(mut v, "files", "Files", "${g.stats.files} in ${plural(g.stats.folders, "folder", "folders")}")
-    fact(mut v, "edges", "Imports", "${g.stats.edges} between files")
+    say(mut v, "name", g.project.name, TEXT, 20.0, ui.FACE_SEMIBOLD)
+    v.spacer("air", .Fill, .Fixed(2.0))
+    v.row("tiles", ui.Box { w: .Fill, h: .Fixed(54.0), gap: 8.0 }) { mut v =>
+        tile(mut v, "files", g.stats.files, if g.stats.files == 1 { "file" } else { "files" })
+        tile(mut v, "folders", g.stats.folders, if g.stats.folders == 1 { "folder" } else { "folders" })
+        tile(mut v, "imports", g.stats.edges, if g.stats.edges == 1 { "import" } else { "imports" })
+    }
+    draw_shares(s, w, mut v)
     fact(mut v, "outside", "Packages", "${plural(g.stats.externalImports, "import", "imports")} from outside")
     if g.stats.unresolvedImports > 0 { fact(mut v, "lost", "Not found", plural(g.stats.unresolvedImports, "import", "imports"), AMBER) }
     if !g.diagnostics.is_empty() { fact(mut v, "bad", "Problems", plural(g.diagnostics.len(), "problem", "problems"), RED) }

@@ -114,7 +114,9 @@ test "one failed rescan keeps the city, and a failed opening says so" {
     s.fail_with("Cannot read it")
     assert s.world.is_some() && s.notice == "Cannot read it"
     s.start("D:/other")
-    assert s.world.is_none() && s.busy && s.mesh.is_empty()
+    let start = State {}
+    start.redraw()
+    assert s.world.is_none() && s.busy && s.mesh.len() == start.mesh.len() && s.labels.is_empty()
     s.fail_with("This folder cannot be opened")
     assert s.phase == Phase.Failed { message: "This folder cannot be opened" }
 }
@@ -129,12 +131,12 @@ fn texts_drawn(s: State) -> u64 {
 
 test "every state of the window can be drawn" {
     let empty = texts_drawn(State {})
-    assert empty > 6
+    assert empty >= 5
     let s = State {}
     s.start("C:/demo")
-    assert texts_drawn(s) > 6
+    assert texts_drawn(s) >= 5
     s.fail_with("This folder cannot be opened")
-    assert texts_drawn(s) > 6
+    assert texts_drawn(s) >= 5
     let t = opened()?
     let plain = texts_drawn(t)
     assert plain > empty
@@ -223,4 +225,46 @@ test "the city keeps room in a small window, and clicks still land on it" {
     w.input_with(mut s, .Move { x: x + 60.0, y: TOP + 100.0 }, draw, act)
     w.input_with(mut s, .Up { x: x + 60.0, y: TOP + 100.0 }, draw, act)
     assert s.camera.yaw != yaw
+}
+
+fn city_fits(s: State) -> bool {
+    let .Some(w) = s.world else { return false }
+    let .Some(e) = s.lens().edges(w.city) else { return false }
+    e.0 >= 0.0 && e.1 >= 0.0 && e.2 <= s.pane_w() && e.3 <= s.pane_h()
+}
+
+test "an opened project fits between the panels, also after the window changes, until the view is moved" {
+    let s = opened()?
+    assert city_fits(s) && s.fitted
+    update(mut s, .Resized { w: 820.0, h: 900.0 })
+    assert city_fits(s)
+    update(mut s, .Zoom { amount: -1.0 })
+    let far = s.camera.distance
+    update(mut s, .Resized { w: 1400.0, h: 800.0 })
+    assert s.camera.distance == far && !s.fitted
+    update(mut s, .ResetView)
+    assert city_fits(s) && s.fitted
+}
+
+test "an opened project rises once, and using it ends the animation" {
+    let s = State { root: "C:/demo", animate: true }
+    s.show(demo()?, 0)
+    assert s.rising() && s.labels.is_empty()
+    let low = s.mesh.len()
+    s.rise_to(500.0)
+    assert s.rising() && s.mesh.len() > low
+    s.rise_to(5000.0)
+    assert !s.rising() && !s.labels.is_empty()
+    // A later scan does not start it again.
+    s.show(demo()?, 1)
+    assert !s.rising()
+    s.start("C:/other")
+    s.show(demo()?, 0)
+    assert s.rising()
+    update(mut s, .Zoom { amount: 0.1 })
+    assert !s.rising()
+}
+
+test "large numbers are grouped" {
+    assert grouped(7) == "7" && grouped(999) == "999" && grouped(3134) == "3,134" && grouped(1234567) == "1,234,567"
 }

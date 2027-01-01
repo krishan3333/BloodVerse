@@ -12,7 +12,7 @@ fn push_triangle(mut out: Vec<ui.engine.TriInst>, p: (f32, f32), q: (f32, f32), 
 }
 
 /// A flat shape from its corners. Inner edges are not softened, so no seams show.
-fn push_shape(mut out: Vec<ui.engine.TriInst>, p: Vec<f32>, c: ui.Color) {
+fn push_shape(mut out: Vec<ui.engine.TriInst>, p: [f32], c: ui.Color) {
     let n = p.len() / 2
     if n < 3 { return }
     for i in 1..n - 1 {
@@ -23,22 +23,131 @@ fn push_shape(mut out: Vec<ui.engine.TriInst>, p: Vec<f32>, c: ui.Color) {
 
 fn at(x: f32, y: f32, z: f32) -> bloodverse.Vec3 { bloodverse.Vec3 { x, y, z } }
 
-fn push_box(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, b: bloodverse.Building, c: Ink, mut points: Vec<f32>) {
+/// A flat four-sided shape whose colour changes from its first edge to the opposite one.
+fn push_faded(mut out: Vec<ui.engine.TriInst>, p: [f32], near: ui.Color, far: ui.Color) {
+    // A shape that was cut by the edge of the view has other corners. It gets one colour.
+    if p.len() != 8 { push_shape(mut out, p, near); return }
+    out.push(ui.engine.tri_inst(p[0], p[1], p[2], p[3], p[4], p[5], near, near, far, 1.0, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_CA))
+    out.push(ui.engine.tri_inst(p[0], p[1], p[4], p[5], p[6], p[7], near, far, far, 1.0, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB))
+}
+
+/// How a building is painted: its colour, how much haze lies over it, and how large it appears.
+@derive(Copy)
+struct Coat { ink: Ink, haze: f32, scale: f32, windows: bool }
+
+/// Windows are drawn when one unit of the city takes at least this many points.
+const WINDOW_SCALE: f32 = 15.0
+const FLOOR: f32 = 0.62
+const WINDOW_COLUMNS: u64 = 3
+
+/// Rows of windows on one side. They only decorate: every side has the same ones each time.
+fn push_windows(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, a: (f32, f32), b: (f32, f32), h: f32, wall: Ink, coat: Coat, seed: u64) {
+    let floors = ((h - 0.3) / FLOOR).to_u64()
+    for f in 0..floors {
+        let low = 0.22 + f.to_f32() * FLOOR
+        let .Some(a0) = l.point(at(a.0, low, a.1)) else { continue }
+        let .Some(b0) = l.point(at(b.0, low, b.1)) else { continue }
+        let .Some(a1) = l.point(at(a.0, low + FLOOR * 0.52, a.1)) else { continue }
+        let .Some(b1) = l.point(at(b.0, low + FLOOR * 0.52, b.1)) else { continue }
+        for c in 0..WINDOW_COLUMNS {
+            let (t0, t1) = (0.13 + c.to_f32() * 0.27, 0.13 + c.to_f32() * 0.27 + 0.2)
+            let bright = (seed * 31 + f * 17 + c * 7 + f * c * 5) % 11 < 4
+            let glass = (if bright { wall.toward(ink(0xffffff), 0.34) } else { wall.times(0.72) }).toward(ink(HAZE), coat.haze).color()
+            let p = [
+                a0.0 + (b0.0 - a0.0) * t0, a0.1 + (b0.1 - a0.1) * t0, a0.0 + (b0.0 - a0.0) * t1, a0.1 + (b0.1 - a0.1) * t1,
+                a1.0 + (b1.0 - a1.0) * t1, a1.1 + (b1.1 - a1.1) * t1, a1.0 + (b1.0 - a1.0) * t0, a1.1 + (b1.1 - a1.1) * t0,
+            ]
+            push_shape(mut out, p, glass)
+        }
+    }
+}
+
+/// One side of a building, darker towards the ground.
+fn push_wall(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, a: (f32, f32), b: (f32, f32), h: f32, light: f32, coat: Coat, seed: u64, mut points: Vec<f32>) {
+    l.quad(at(a.0, 0.0, a.1), at(b.0, 0.0, b.1), at(b.0, h, b.1), at(a.0, h, a.1), mut points)
+    let wall = coat.ink.times(light)
+    push_faded(mut out, points, wall.times(0.5).toward(ink(HAZE), coat.haze).color(), wall.toward(ink(HAZE), coat.haze).color())
+    if coat.windows { push_windows(mut out, l, a, b, h, wall, coat, seed) }
+}
+
+fn push_box(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, b: bloodverse.Building, h: f32, coat: Coat, seed: u64, mut points: Vec<f32>) {
     let half = b.width / 2.0
-    let (x0, x1, z0, z1, h) = (b.x - half, b.x + half, b.z - half, b.z + half, b.height)
-    if l.eye.x > x1 || l.eye.x < x0 {
-        let x = if l.eye.x > x1 { x1 } else { x0 }
-        l.quad(at(x, 0.0, z0), at(x, 0.0, z1), at(x, h, z1), at(x, h, z0), mut points)
-        push_shape(mut out, points, c.times(0.7).color())
-    }
-    if l.eye.z > z1 || l.eye.z < z0 {
-        let z = if l.eye.z > z1 { z1 } else { z0 }
-        l.quad(at(x0, 0.0, z), at(x1, 0.0, z), at(x1, h, z), at(x0, h, z), mut points)
-        push_shape(mut out, points, c.times(0.5).color())
-    }
+    let (x0, x1, z0, z1) = (b.x - half, b.x + half, b.z - half, b.z + half)
+    // The sun stands still, so each side keeps its own light when the city turns.
+    if l.eye.x > x1 { push_wall(mut out, l, (x1, z0), (x1, z1), h, 0.84, coat, seed, mut points) }
+    else if l.eye.x < x0 { push_wall(mut out, l, (x0, z0), (x0, z1), h, 0.6, coat, seed + 3, mut points) }
+    if l.eye.z > z1 { push_wall(mut out, l, (x0, z1), (x1, z1), h, 0.66, coat, seed + 5, mut points) }
+    else if l.eye.z < z0 { push_wall(mut out, l, (x0, z0), (x1, z0), h, 0.78, coat, seed + 8, mut points) }
     if l.eye.y > h {
         l.quad(at(x0, h, z0), at(x1, h, z0), at(x1, h, z1), at(x0, h, z1), mut points)
-        push_shape(mut out, points, c.color())
+        let roof = coat.ink.toward(ink(0xffffff), 0.1)
+        if coat.scale < 7.0 { push_shape(mut out, points, roof.toward(ink(HAZE), coat.haze).color()); return }
+        // A light rim around the roof.
+        push_shape(mut out, points, coat.ink.toward(ink(0xffffff), 0.42).toward(ink(HAZE), coat.haze).color())
+        let e = b.width * 0.07
+        l.quad(at(x0 + e, h, z0 + e), at(x1 - e, h, z0 + e), at(x1 - e, h, z1 - e), at(x0 + e, h, z1 - e), mut points)
+        push_faded(mut out, points, roof.toward(ink(HAZE), coat.haze).color(), coat.ink.times(0.92).toward(ink(HAZE), coat.haze).color())
+    }
+}
+
+/// The shadow on the ground, away from the sun and softer with distance.
+fn push_shadow(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, b: bloodverse.Building, h: f32, mut points: Vec<f32>) {
+    let half = b.width / 2.0
+    let long = std.f32.min(h, 7.0) * 0.5 + 0.15
+    let (near, far) = (ui.Color.srgb(4u8, 7u8, 12u8, 0.5), ui.Color.srgb(4u8, 7u8, 12u8, 0.0))
+    // It falls towards -x and +z, so it is two slanted shapes that meet at the far corner of the base.
+    let (x0, x1, z0, z1) = (b.x - half, b.x + half, b.z - half, b.z + half)
+    l.quad(at(x0, 0.0, z0), at(x0, 0.0, z1), at(x0 - long, 0.0, z1 + long * 0.6), at(x0 - long, 0.0, z0 + long * 0.6), mut points)
+    push_faded(mut out, points, near, far)
+    l.quad(at(x0, 0.0, z1), at(x1, 0.0, z1), at(x1 - long, 0.0, z1 + long * 0.6), at(x0 - long, 0.0, z1 + long * 0.6), mut points)
+    push_faded(mut out, points, near, far)
+}
+
+/// The sky, lighter towards the ground.
+fn push_sky(mut out: Vec<ui.engine.TriInst>, w: f32, h: f32) {
+    let middle = h * 0.5
+    push_faded(mut out, [0.0f32, 0.0, w, 0.0, w, middle, 0.0, middle], ink(SKY_TOP).color(), ink(HAZE).times(0.82).color())
+    push_faded(mut out, [0.0f32, middle, w, middle, w, h, 0.0, h], ink(HAZE).times(0.82).color(), ink(SKY_TOP).color())
+}
+
+/// The ground of a folder: a kerb, and inside it a surface that is lighter the deeper the folder is.
+fn push_district(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, d: bloodverse.District, mut points: Vec<f32>) {
+    let (x0, x1, z0, z1) = (d.x - d.width / 2.0, d.x + d.width / 2.0, d.z - d.length / 2.0, d.z + d.length / 2.0)
+    let step = std.f32.min(d.depth.to_f32(), 6.0) * 0.085
+    let ground = ink(0x1a222e).toward(ink(0x4c607c), step)
+    if d.depth == 0 {
+        // The whole city stands on a slab.
+        let deep = 0.0 - std.f32.max(0.5, (d.width + d.length) * 0.012)
+        let side = ink(0x0f151e)
+        let x = if l.eye.x > d.x { x1 } else { x0 }
+        let z = if l.eye.z > d.z { z1 } else { z0 }
+        l.quad(at(x, deep, z0), at(x, deep, z1), at(x, 0.0, z1), at(x, 0.0, z0), mut points)
+        push_faded(mut out, points, side.times(0.7).color(), side.toward(ink(ACCENT), 0.14).color())
+        l.quad(at(x0, deep, z), at(x1, deep, z), at(x1, 0.0, z), at(x0, 0.0, z), mut points)
+        push_faded(mut out, points, side.times(0.55).color(), side.toward(ink(ACCENT), 0.1).color())
+    }
+    l.quad(at(x0, 0.0, z0), at(x1, 0.0, z0), at(x1, 0.0, z1), at(x0, 0.0, z1), mut points)
+    push_shape(mut out, points, ground.toward(ink(0x7f9cc4), if d.depth == 0 { 0.3 } else { 0.2 }).color())
+    let e = if d.depth < 2 { 0.1f32 } else { 0.06f32 }
+    l.quad(at(x0 + e, 0.0, z0 + e), at(x1 - e, 0.0, z0 + e), at(x1 - e, 0.0, z1 - e), at(x0 + e, 0.0, z1 - e), mut points)
+    push_shape(mut out, points, ground.color())
+}
+
+/// A plain grid that runs to the horizon, below the words of the start screen.
+fn push_horizon(mut out: Vec<ui.engine.TriInst>, w: f32, h: f32) {
+    let l = (bloodverse.Camera { yaw: 0.0, pitch: 0.08, distance: 22.0 }).lens(w, h * 1.72)
+    let points: Vec<f32> = []
+    let (near, far) = (ink(ACCENT).color(0.2), ink(ACCENT).color(0.0))
+    for k in 0..41u64 {
+        let x = (k.to_f32() - 20.0) * 3.0
+        l.quad(at(x - 0.02, 0.0, 16.0), at(x + 0.02, 0.0, 16.0), at(x + 0.02, 0.0, -50.0), at(x - 0.02, 0.0, -50.0), mut points)
+        push_faded(mut out, points, near, far)
+    }
+    for k in 0..22u64 {
+        let z = 16.0 - k.to_f32() * 3.0
+        let c = ink(ACCENT).color(0.2 * (1.0 - k.to_f32() / 22.0))
+        l.quad(at(-60.0, 0.0, z), at(60.0, 0.0, z), at(60.0, 0.0, z - 0.04), at(-60.0, 0.0, z - 0.04), mut points)
+        push_shape(mut out, points, c)
     }
 }
 
@@ -132,22 +241,37 @@ pub fn State.redraw(mut s: State) {
     let out = std.mem.replace(mut s.mesh, [])
     out.clear()
     let labels: Vec<Label> = []
+    push_sky(mut out, s.pane_w(), s.pane_h())
+    if s.world.is_none() { push_horizon(mut out, s.pane_w(), s.pane_h()) }
     if s.world is .Some(w) {
         let l = s.lens()
         let points: Vec<f32> = []
-        for d in w.city.districts {
-            let (hx, hz) = (d.width / 2.0, d.length / 2.0)
-            l.quad(at(d.x - hx, 0.0, d.z - hz), at(d.x + hx, 0.0, d.z - hz), at(d.x + hx, 0.0, d.z + hz), at(d.x - hx, 0.0, d.z + hz), mut points)
-            let step = std.f32.min(d.depth.to_f32(), 6.0) * 0.1
-            push_shape(mut out, points, ink(0x1c222a).toward(ink(0x4a5665), step).color())
+        for d in w.city.districts { push_district(mut out, l, d, mut points) }
+        let order: Vec<(u64, f32, (f32, f32, f32))> = []
+        for i in bloodverse.paint_order(w.city, l.eye) {
+            let b = w.city.buildings[i]
+            let p = l.point(at(b.x, 0.0, b.z)) ?? (0.0, 0.0, 0.0)
+            // Buildings that are wholly outside the view are left out.
+            let room = p.2 * (b.height + b.width)
+            if p.2 > 0.0 && (p.0 + room < 0.0 || p.0 - room > s.pane_w() || p.1 + room < 0.0 || p.1 - room > s.pane_h()) { continue }
+            order.push((i, b.height * s.grown(w.city, b), p))
         }
+        for o in order { push_shadow(mut out, l, w.city.buildings[o.0], o.1, mut points) }
         let needle = s.needle()
-        for b in bloodverse.paint_order(w.city, l.eye) {
-            let c = s.building_ink(w, b, needle)
-            push_box(mut out, l, w.city.buildings[b], if s.hover == Option.Some(b) { c.toward(ink(0xffffff), 0.35) } else { c }, mut points)
+        let middle = s.camera.distance
+        for o in order {
+            let (i, h, p) = o
+            if h < 0.01 { continue }
+            let b = w.city.buildings[i]
+            let c = s.building_ink(w, i, needle)
+            let paint = if s.hover == Option.Some(i) { c.toward(ink(0xffffff), 0.35) } else { c }
+            let (dx, dz) = (b.x - l.eye.x, b.z - l.eye.z)
+            let away = (dx * dx + dz * dz + l.eye.y * l.eye.y).sqrt()
+            let haze = clamp01((away - middle) / middle) * 0.6
+            push_box(mut out, l, b, h, Coat { ink: paint, haze, scale: p.2, windows: p.2 > WINDOW_SCALE && h > 0.9 }, i, mut points)
         }
         for b in 0..w.city.buildings.len() {
-            if w.building_marks[b] == Mark.Nothing { continue }
+            if s.rising() || w.building_marks[b] == Mark.Nothing { continue }
             let h = w.city.buildings[b]
             if l.point(at(h.x, h.height, h.z)) is .Some(p) { if p.2 > 5.0 { push_mark(mut out, p.0, p.1 - 10.0, w.building_marks[b]) } }
         }
@@ -158,7 +282,7 @@ pub fn State.redraw(mut s: State) {
             let .Some(to) = w.at[w.model.target_of(a.0)] else { continue }
             if from != to { push_arc(mut out, l, w.city.buildings[from], w.city.buildings[to], a.1, alpha) }
         }
-        labels = place_labels(w, l, s.pane_w(), s.pane_h())
+        if !s.rising() { labels = place_labels(w, l, s.pane_w(), s.pane_h()) }
     }
     s.mesh = out
     s.labels = labels

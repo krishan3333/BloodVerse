@@ -6,7 +6,7 @@ namespace bloodverse
 pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }
 
 @derive(Copy)
-pub struct Camera { pub x: f32 = 0.0, pub z: f32 = 0.0, pub yaw: f32 = 0.6, pub pitch: f32 = 0.75, pub distance: f32 = 40.0 }
+pub struct Camera { pub x: f32 = 0.0, pub z: f32 = 0.0, pub yaw: f32 = 0.6, pub pitch: f32 = 0.66, pub distance: f32 = 40.0 }
 
 /// A camera looking into a view of a given size, ready to project points.
 @derive(Copy)
@@ -36,11 +36,39 @@ pub fn Camera.lens(c: Camera, width: f32, height: f32) -> Lens {
 
 /// The camera that shows the whole city in a view of this shape.
 pub fn Camera.showing(city: City, width: f32, height: f32) -> Camera {
-    let tallest: f32 = 0.0
-    for b in city.buildings { tallest = std.f32.max(tallest, b.height) }
-    let across = (city.width * city.width + city.length * city.length).sqrt() + tallest
-    let narrow = std.f32.min(1.0, std.f32.max(width, 1.0) / std.f32.max(height, 1.0))
-    Camera { distance: std.f32.max(6.0, across * 1.15 / narrow) }
+    let c = Camera {}
+    let most = std.f32.max(40.0, (city.width + city.length) * 8.0)
+    // Finds the closest view that fits, then moves it to the middle. A few rounds settle both.
+    for _ in 0..5u64 {
+        let (low, high) = (6.0f32, most)
+        for _ in 0..16u64 {
+            c.distance = (low + high) / 2.0
+            let fits = match c.lens(width, height).edges(city) {
+                .Some(e) => e.2 - e.0 <= width * 0.9 && e.3 - e.1 <= height * 0.84
+                .None => false
+            }
+            if fits { high = c.distance } else { low = c.distance }
+        }
+        c.distance = high
+        let .Some(e) = c.lens(width, height).edges(city) else { break }
+        c.pan(width / 2.0 - (e.0 + e.2) / 2.0, height / 2.0 - (e.1 + e.3) / 2.0, height, city)
+    }
+    c
+}
+
+/// Left, top, right and bottom of the whole city in the view. `.None` when part of it is behind the eye.
+pub fn Lens.edges(l: Lens, city: City) -> Option<(f32, f32, f32, f32)> {
+    let (w, d) = (city.width / 2.0, city.length / 2.0)
+    let e = (1000000.0f32, 1000000.0f32, -1000000.0f32, -1000000.0f32)
+    for k in 0..4 + city.buildings.len() {
+        let p = if k < 4 { Vec3 { x: if k % 2 == 0 { w } else { 0.0 - w }, y: 0.0, z: if k < 2 { d } else { 0.0 - d } } } else {
+            let b = city.buildings[k - 4]
+            Vec3 { x: b.x, y: b.height, z: b.z }
+        }
+        let .Some(q) = l.point(p) else { return .None }
+        e = (std.f32.min(e.0, q.0), std.f32.min(e.1, q.1), std.f32.max(e.2, q.0), std.f32.max(e.3, q.1))
+    }
+    .Some(e)
 }
 
 pub fn Camera.turn(mut c: Camera, dx: f32, dy: f32) {
@@ -59,7 +87,7 @@ pub fn Camera.pan(mut c: Camera, dx: f32, dy: f32, height: f32, city: City) {
 
 /// `amount` above zero moves away.
 pub fn Camera.zoom(mut c: Camera, amount: f32, city: City) {
-    c.distance = between(c.distance * between(amount, -2.0, 2.0).exp(), 3.0, std.f32.max(city.width, city.length) * 3.0 + 20.0)
+    c.distance = between(c.distance * between(amount, -2.0, 2.0).exp(), 3.0, std.f32.max(city.width, city.length) * 4.0 + 30.0)
 }
 
 /// Looks at one building, without changing the direction.

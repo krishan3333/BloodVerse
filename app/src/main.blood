@@ -38,12 +38,14 @@ fn export_graph(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
 }
 
 /// Shows the window until it is closed. `folder` is opened at once when it is not empty.
-fn run_window(folder: str, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs } {
+fn run_window(folder: str, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, WindowsSettings } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     // The loop comes round this often to look for news. Nothing is drawn unless something changed.
     r.set_idle_wait_ms(50)
-    let s = State {}
+    let s = State { animate: animations_wanted() }
+    s.redraw()
+    let started: u64 = 0
     if !folder.is_empty() { s.start(folder) }
     while r.next(mut s,
         { s, mut sh =>
@@ -66,6 +68,14 @@ fn run_window(folder: str, jobs: std.sync.Channel<Job>, news: std.sync.Channel<N
             r.invalidate_all()
         }
         for want in std.mem.replace(mut s.wants, []) { if want is .Open { root } { let _ = jobs.send(.Open { root: root.clone() }) } }
+        if s.rising() {
+            // Pictures follow each other quickly until every building stands.
+            r.set_idle_wait_ms(5)
+            r.invalidate_all()
+            if s.risen == 0.0 { started = r.now_ns() }
+            s.rise_to(std.f32.max(1.0, ((r.now_ns() - started) / 1_000_000).to_f32()))
+            if !s.rising() { r.set_idle_wait_ms(50) }
+        }
         while move news.try_recv() is .Ok(n) {
             read_news(mut s, move n)
             r.invalidate_all()
@@ -77,7 +87,7 @@ fn run_window(folder: str, jobs: std.sync.Channel<Job>, news: std.sync.Channel<N
 fn search_id() -> ui.Id { ui.Id.child(ui.Id.child(ui.Id.child(ui.Id.child(ui.Id.child(ui.Id.root(), "root"), "middle"), "left"), "tools"), "search") }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Live } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Live, WindowsSettings } {
         let args = std.os.args()
         let folder = if args.is_empty() { "" } else { args[0].clone() }
         let env = bloodverse.environment()
