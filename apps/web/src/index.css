@@ -1,0 +1,33 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-ground: #15181c;
+  --color-panel: #1c2026;
+  --color-raised: #262b33;
+  --color-line: #343b45;
+  --color-ink: #e4e8ed;
+  --color-muted: #9aa5b3;
+  --color-select: #45c8dc;
+  --color-added: #62c073;
+  --color-modified: #e0a63c;
+  --color-problem: #ee6a63;
+  --color-dependent: #b79bf2;
+  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'Cascadia Code', Consolas, ui-monospace, monospace;
+}
+
+html, body, #root { height: 100%; }
+body { background: var(--color-ground); color: var(--color-ink); font: 13px/1.5 var(--font-sans); overflow: hidden; }
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: default; opacity: 0.5; }
+:focus-visible { outline: 2px solid var(--color-select); outline-offset: -2px; }
+* { scrollbar-color: var(--color-line) transparent; scrollbar-width: thin; }
+
+@utility control {
+  @apply h-7 rounded border border-line bg-raised px-2 whitespace-nowrap hover:border-muted;
+}
+@utility row {
+  @apply flex w-full min-w-0 items-center gap-2 px-3 py-0.5 text-left hover:bg-raised;
+}
+.source-line { content-visibility: auto; contain-intrinsic-height: auto 18px; }
