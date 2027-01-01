@@ -12,8 +12,11 @@ export class Engine {
   exe: string;
   timeoutMs: number;
   private leading: string[];
-  /** `leading` arguments let a test run a stand-in script in place of the engine. */
-  constructor(exe: string, timeoutMs = 60_000, leading: string[] = []) {
+  /**
+   * The long default is for the first scan of a fresh clone, when Windows Defender checks every file.
+   * Closing the session still cancels at once. `leading` arguments let a test run a stand-in script in place of the engine.
+   */
+  constructor(exe: string, timeoutMs = 600_000, leading: string[] = []) {
     this.exe = exe;
     this.timeoutMs = timeoutMs;
     this.leading = leading;

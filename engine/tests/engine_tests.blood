@@ -53,7 +53,7 @@ test "path safety" {
 }
 
 test "scan applies excludes, secrets, nested ignore rules and sorts" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
         for d in ["/r/src/gen", "/r/node_modules/p", "/r/logs", "/r/pkg/sub"] { std.sys.Fs.make_dir_all(d)? }
         put("/r/.gitignore", "logs/\n*.log\n!keep.log\n")?
         put("/r/b.ts", "1\n2\n")?
@@ -81,7 +81,7 @@ test "scan applies excludes, secrets, nested ignore rules and sorts" {
 }
 
 test "scan limits" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
         std.sys.Fs.make_dir_all("/r")?
         put("/r/a.ts", "12345678901")?
         put("/r/b.ts", "1")?
@@ -96,7 +96,7 @@ test "scan limits" {
 }
 
 test "empty folder" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
         std.sys.Fs.make_dir_all("/r")?
         let inv = scan("/r", Limits {}, false)?
         assert inv.files.is_empty() && inv.folders.is_empty() && !inv.truncated
@@ -104,7 +104,7 @@ test "empty folder" {
 }
 
 test "scan root must be a folder" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
         std.sys.Fs.make_dir_all("/r")?
         put("/r/a", "x")?
         let failed = try { let _ = scan("/r/a", Limits {}, false)?; false } catch { std.sys.IoError { .. } => true }

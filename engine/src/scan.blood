@@ -3,11 +3,14 @@ namespace bloodverse
 @derive(Copy)
 pub struct Limits { pub max_files: u64 = 10000, pub max_file_bytes: u64 = 1048576, pub max_depth: u64 = 128 }
 
+/// A file found by the walk and not read yet.
+priv struct Found { parent: str, name: str, path: str }
+
 priv struct Scan {
     root: str,
     limits: Limits,
     ignore: walk.Ignore,
-    files: Vec<FileEntry>,
+    found: Vec<Found>,
     folders: Vec<str>,
     skipped: SkipCounts,
     notes: Vec<ScanNote>,
@@ -70,23 +73,20 @@ fn add_ignore_rules(mut s: Scan, rel: str, path: str) needs { std.sys.Fs } {
     }
 }
 
-fn add_file(mut s: Scan, parent: str, name: str, path: str) needs { std.sys.Fs } {
-    let got = try { inspect(host_path(s.root, path), s.limits)? } catch {
-        std.sys.IoError { .. } => {
-            note(mut s, path, "file could not be read")
-            Inspected { bytes: 0, loc: .None, content: "unreadable", fingerprint: "unreadable" }
-        },
+fn read_entry(root: str, limits: Limits, f: Found) -> FileEntry needs { std.sys.Fs } {
+    let got = try { inspect(host_path(root, f.path), limits)? } catch {
+        std.sys.IoError { .. } => Inspected { bytes: 0, loc: .None, content: "unreadable", fingerprint: "unreadable" },
     }
-    s.files.push(FileEntry {
-        path: path.clone(),
-        name: name.clone(),
-        parent: parent.clone(),
-        language: detect_language(name),
+    FileEntry {
+        path: f.path.clone(),
+        name: f.name.clone(),
+        parent: f.parent.clone(),
+        language: detect_language(f.name),
         bytes: got.bytes,
         loc: got.loc,
         content: got.content.clone(),
         fingerprint: got.fingerprint.clone(),
-    })
+    }
 }
 
 fn is_real_folder(full: str) -> bool needs { std.sys.Fs } {
@@ -138,10 +138,10 @@ fn visit(mut s: Scan, rel: str, depth: u64) needs { std.sys.Fs } {
                     s.skipped.denied += 1
                 } else if s.ignore.ignored(path, .File) {
                     s.skipped.ignored += 1
-                } else if s.files.len() >= s.limits.max_files {
+                } else if s.found.len() >= s.limits.max_files {
                     s.truncated = true
                 } else {
-                    add_file(mut s, rel, e.name, path)
+                    s.found.push(Found { parent: rel.clone(), name: e.name.clone(), path: path.clone() })
                 }
             },
         }
@@ -150,7 +150,11 @@ fn visit(mut s: Scan, rel: str, depth: u64) needs { std.sys.Fs } {
 }
 
 /// Reads the folder tree under `root` without following links or writing anything.
-pub fn scan(root: str, limits: Limits, fold_case: bool) -> Inventory needs { std.sys.Fs } fails { std.sys.IoError } {
+///
+/// Files are read in parallel. Windows Defender spends about 30 ms on each new file that an
+/// unsigned program opens, so reading a fresh clone one file at a time would take minutes.
+pub fn scan(root: str, limits: Limits, fold_case: bool) -> Inventory
+    needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     if std.sys.Fs.lstat(root)?.kind != .Dir { fail std.sys.IoError { kind: .NotDir, path: root.clone() } }
     let ignore = walk.Ignore.empty()
     if fold_case { ignore.set_fold(.Insensitive) }
@@ -158,14 +162,18 @@ pub fn scan(root: str, limits: Limits, fold_case: bool) -> Inventory needs { std
         root: root.clone(),
         limits,
         ignore,
-        files: [],
+        found: [],
         folders: [],
         skipped: SkipCounts {},
         notes: [],
         truncated: false,
     }
     visit(mut s, "", 0)
-    let Scan { files, folders, skipped, notes, truncated, .. } = move s
+    let files = std.tasks.par_map_dynamic(s.found, 4) { f => read_entry(root, limits, f) }
+    for f in files {
+        if f.content == "unreadable" { note(mut s, f.path, "file could not be read") }
+    }
+    let Scan { folders, skipped, notes, truncated, .. } = move s
     files.sort_by({ (a: FileEntry, b: FileEntry) -> Ordering => std.text.cmp(a.path, b.path) })
     folders.sort()
     Inventory { schemaVersion: SCHEMA_VERSION, engineVersion: ENGINE_VERSION, files, folders, skipped, notes, truncated }
