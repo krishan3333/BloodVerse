@@ -1,41 +1,39 @@
 # Progress
 
-Shared log for Claude Code, Codex and the project owner. Read `BLOODVERSE_PLAN.md` first, then this file.
-Update it at the end of each phase. Commits use `feat:` / `fix:` / `docs:` / `test:`. Do not push without the owner's approval.
+Shared log for Claude Code, Codex and the owner. Read this and `docs/architecture.md` first. Commits use
+`feat:`, `fix:`, `docs:` and `test:`, without attribution lines. Pushing `main` is approved.
+`BLOODVERSE_PLAN.md` is the owner's file: do not commit changes to it.
 
-## Phase 0 - toolchain: done
+## State
 
-- [x] Versions checked; installed Blood skill and guides read (`docs/toolchain.md`)
-- [x] Scaffold, test, native build and run
-- [x] JSON round trip, arguments, folder listing, bounded reads, exit codes, launch from Node with spaces and Unicode in paths
-- [x] npm workspace, shared protocol, `.gitignore`, this file
-- **Gate passed:** the native Blood executable runs on Windows and exchanges JSON with Node.
+The native version does everything the web version did, and the web version is gone (it is in the Git history up
+to `4bbdcbf`).
 
-## Phase 1 - inventory and graph: in progress
+| Phase | State |
+| --- | --- |
+| 0 Toolchain | Done |
+| 1 Inventory and graph | Done |
+| 2 JavaScript, TypeScript and Blood | Done, compared with the TypeScript compiler |
+| 3 Window and 3D city | Done |
+| 4 Live updates and hardening | Done |
+| 5 Release readiness | Done, except for the points below |
 
-- [x] Blood scanner, path policy, graph and impact (`blood test`: 16 passed; `blood lint`: 0 findings)
-- [x] Bridge runner, protocol validation, Git status, language detection (typechecks; scans this repository)
-- [ ] Fixtures and tests for the bridge, Git hardening, path containment and ignored content
+`test.ps1`: lint, 54 core tests and 13 app tests pass. Measurements are in `docs/toolchain.md`.
 
-## Phase 2 - language intelligence: in progress
+## Not done
 
-- [x] JS/TS adapter and Blood outline adapter written; real edges seen when scanning this repository
-- [ ] Adapter tests against a known fixture
-
-## Phases 3-5: not started
+- No try with a screen reader.
+- No try on a second computer, or on Linux or macOS.
+- No installer, signature or release.
 
 ## Decisions
 
-- Traversal is our own code; `.gitignore` matching comes from Blood's official `walk` package.
-- Secret-looking names are only counted, never named, in any output.
-- The bridge looks programs up as absolute paths outside the scanned folder, because Windows searches the working folder first.
-- Git runs with the repository's own monitor, hooks and filters disabled, and without index writes.
-- The Blood adapter runs only with `--trust-blood`.
+- 2027-01-01: Blood only. React, TypeScript, Node, Vite, Three.js and the local server were removed.
+- Blood files are read as text. The compiler is not run on opened folders.
+- Secret-looking names are counted, never shown.
+- Programs are started by absolute path, never from the opened folder.
+- PowerShell is used only to start the build and the tests.
 
-## Known failures
+## Ideas
 
-None recorded.
-
-## Next task
-
-Write the fixture and the protocol, adapter and bridge tests, then close the gates of phases 1 and 2.
+Uses between Blood files, more languages, workspace packages as links, opening a grey block in the city.

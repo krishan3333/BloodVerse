@@ -1,0 +1,58 @@
+# Architecture
+
+Two Blood packages in one workspace:
+
+- `engine/` (package `bloodverse`) is the core. It knows nothing about windows.
+- `app/` is the window (`app.main`), the command line (`app.cli.main`) and the benchmark (`app.bench.main`).
+
+```text
+folder ──> scan ──> jsts / blood_outline ──> resolve ──> graph ──> model ──> layout ──> mesh ──> window
+             └────> git ─────────────────────────────────┘
+```
+
+## Core
+
+| File | Does |
+| --- | --- |
+| `scan.blood` | Walks the folder, applies ignore rules and limits, reads files in parallel. Unchanged files keep their earlier analysis |
+| `policy.blood` | Which folders are left out, which names look secret, which paths are safe |
+| `jslex.blood`, `jsts.blood` | Read JavaScript and TypeScript: tokens, outline, imports |
+| `blood_outline.blood` | Reads top-level Blood declarations as text. The compiler is never run on an opened folder |
+| `resolve.blood` | Turns an import into a file: relative paths, `tsconfig` and `jsconfig` (`extends`, `references`, `baseUrl`, `paths`), and the `imports`, `exports` and entry fields of `package.json` |
+| `git.blood` | Runs `git status` safely and reads the answer |
+| `graph.blood`, `protocol.blood` | Build the graph and define its JSON form |
+| `model.blood` | The graph with lookups, and what a file reaches through its importers |
+| `layout.blood` | Places folders as nested blocks that never overlap |
+| `camera.blood` | Perspective, picking and drawing order |
+| `project.blood` | One open folder: `refresh` scans again and says what changed |
+
+## Window
+
+| File | Does |
+| --- | --- |
+| `worker.blood` | A background task that scans, watches and reads source, so the window never waits |
+| `state.blood` | What is shown and how each message changes it. It touches no files, so tests can drive it |
+| `mesh.blood` | The city as triangles |
+| `view.blood`, `highlight.blood`, `theme.blood` | Draw the window |
+| `main.blood` | Joins them, and opens the system dialogs |
+
+The worker and the window talk over two channels. Blood forbids reading environment variables in a background
+task, so they are read once at the start and passed on.
+
+## Decisions worth knowing
+
+**No depth buffer.** Blood's `ui` draws triangles in the order given. Rows of blocks are always separated by
+straight gaps, so `paint_order` can sort them exactly, from any side, without comparing pairs.
+
+**At most 1,000 buildings.** Past that, deeper folders become one grey block each. Every file still has a
+building that stands for it, and stays in the list and the search.
+
+**Commits.** `.git` is not watched. The worker looks at three of its files about once a second instead.
+
+## Adding a language
+
+1. Name its extensions in `language.blood`, and give it a colour and label in `app/src/theme.blood`.
+2. Write a reader that returns `Parsed { symbols, imports, diagnostics }`. It must survive any bytes.
+3. Call it where `scan.blood` picks a reader.
+4. If it has imports, resolve them in `resolve.blood`.
+5. Add tests: a typical file, broken code, and random bytes.

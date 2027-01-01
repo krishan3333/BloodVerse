@@ -66,7 +66,8 @@ pub fn Camera.zoom(mut c: Camera, amount: f32, city: City) {
 pub fn Camera.look_at(mut c: Camera, b: Building) {
     c.x = b.x
     c.z = b.z
-    c.distance = std.f32.min(c.distance, 14.0 + b.height * 2.0)
+    // Near enough to read, and far enough to see where its imports lead.
+    c.distance = std.f32.min(c.distance, 48.0 + b.height)
 }
 
 fn Lens.to_view(l: Lens, p: Vec3) -> Vec3 {

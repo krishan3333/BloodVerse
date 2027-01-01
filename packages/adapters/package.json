@@ -1,1 +1,0 @@
-{ "name": "@bloodverse/adapters", "version": "0.1.0", "private": true, "type": "module", "exports": "./src/index.ts", "dependencies": { "@bloodverse/protocol": "0.1.0", "typescript": "6.0.3" } }

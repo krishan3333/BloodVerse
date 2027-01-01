@@ -24,7 +24,7 @@ test "the worker scans, notices a change by itself, reads source, and stops" {
             let _ = jobs.send(.Open { root: root.clone() })
             let first = next_scan(news)
             let files: u64 = if first is .Some(f) { f.0.model.graph.stats.files } else { 0 }
-            try { std.sys.Fs.write(std.path.join(root, "b.ts"), std.bytes.of_str("import { a } from './a'\n"))? } catch { std.sys.IoError { .. } => {} }
+            let wrote = try { std.sys.Fs.write(std.path.join(root, "b.ts"), std.bytes.of_str("import { a } from './a'\n"))?; true } catch { std.sys.IoError { .. } => false }
             let second = next_scan(news)
             let (edges, changed) = if second is .Some(f) { (f.0.model.graph.stats.edges, f.1) } else { (0u64, 0u64) }
             let _ = jobs.send(.Read { path: "b.ts" })
@@ -35,7 +35,7 @@ test "the worker scans, notices a change by itself, reads source, and stops" {
             while move news.try_recv() is .Ok(n) {
                 match move n { .Source { preview, .. } => source = preview.lines.len() > 0, .Failed { .. } => failed = true, _ => {} }
             }
-            assert files == 1
+            assert files == 1 && wrote
             assert edges == 1 && changed == 1
             assert source && failed
         }

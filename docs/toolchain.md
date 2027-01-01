@@ -1,44 +1,45 @@
 # Toolchain
 
-Verified on 2027-01-01, Windows 11 x64, Intel i9-13980HX, 32 GB RAM.
+Checked on 2027-01-01 with Windows 11 x64, an Intel i9-13980HX, 32 GB of memory and an RTX 4060.
 
-| Tool | Version | Notes |
+| Tool | Version | Needed for |
 | --- | --- | --- |
-| Blood | 0.0.26 (#2be6ca2d) | Pinned in `engine/package.blood`; `scripts/build.mjs` refuses any other version |
-| Node.js | 22.18.0 | Runs the TypeScript sources directly |
-| npm | 11.12.1 | |
-| Git | 2.47.0.windows.2 | Optional at run time |
-| TypeScript | 6.0.3 | 7.x no longer ships the in-process compiler API that the JS/TS adapter uses |
-| Playwright | 1.61.1 | Matches the Chromium build already installed on this machine |
+| Blood | 0.0.26 (#2be6ca2d) | Everything. `build.ps1` refuses another version |
+| Clang with `lld-link` | 16 or later | Building |
+| MSVC C++ Build Tools and a Windows SDK | Visual Studio 2022, 10.0.22621.0 | Building |
+| Git | 2.47.0 | Git status, and some tests |
 
-Blood builds on Windows also need Clang 16+ with `lld-link` (found in `C:\Program Files\LLVM\bin`), the
-MSVC C++ Build Tools and a Windows SDK (Visual Studio 2022 and 10.0.22621.0 here).
+The first build downloads Blood's own `ui`, `walk` and `watch` packages, which are locked in `package.lock`.
+Later builds work offline.
 
-The installed Blood skill is `%LOCALAPPDATA%\Programs\Blood\share\blood\skill\SKILL.md`. `blood guide list`
-shows the offline guides; `blood map --sig 'std.json.*'` prints exact standard library signatures.
+`blood guide list` shows the offline guides. `blood show --docs NAME` and `blood map --sig PACKAGE` print exact
+signatures. Run them inside `app/` to see the `ui` packages.
 
-## Commands
+## Found out about Blood 0.0.26
 
-```powershell
-npm install
-npm run build:engine      # native engine -> bin\bloodverse-engine.exe
-cd engine; blood test     # engine unit tests
-cd engine; blood lint
-bin\bloodverse-engine.exe scan "C:\path\with spaces"
-```
+- A store serves one command at a time and belongs to one workspace. Give commands that run together their own `--db`.
+- `std.sys.Env` is refused in background tasks. `Fs`, `Process` and `Clock` are allowed.
+- Arguments come from `std.os.args()`, without the program's name.
+- In `ui`, `on_click` belongs to the container that is open, so it comes before the contents. `on_input` belongs to
+  the container that was just closed, so it comes after.
+- `View.canvas` holds 128 triangles. `View.tris` takes any number.
+- `Shell.fd` does not wake a window on Windows. A short `set_idle_wait_ms` and a channel do the job without redrawing.
+- There is no option for a program without a console. `build.ps1` sets that one byte in the finished file.
 
-The engine uses Blood's own `walk` package (locked in `engine/package.lock`) for `.gitignore` rules. The
-first build on a new machine downloads it from the Blood repository; later builds work offline.
+## Measured
 
-## Verified behaviour that shaped the design
+`bin\bloodverse-bench.exe`, release build, files just written:
 
-- Native executables take arguments with spaces and Unicode, read stdin, and return their exit status.
-- `std.json` skips unknown fields on decode, and decodes a missing or null `Option` as `.None`.
-- `std.sys.Fs.list` and `lstat` report Windows junctions as `Symlink`, so the scanner can refuse them.
-- `read_regular_bounded_nofollow` refuses a link in the last path part only. A junction in a parent folder is
-  still followed, so the bridge compares the canonical path before each source read.
-- A Blood store serves one command at a time and belongs to one workspace. Running `blood test` and
-  `blood build` together on one store fails with `source was superseded by a newer owner`; give each its own `--db`.
-- `blood pkg` refuses `--db`.
-- `blood --json map --outline FILE...` lists definitions per file, without line numbers. `--deps` printed the same
-  outline and no import edges, so the Blood adapter provides outlines only.
+| | 1,000 files | 10,000 files |
+| --- | --- | --- |
+| First scan | 0.22 s | 0.44 s |
+| Scan after one change | 0.17 to 0.31 s | 0.51 s |
+| Index and layout | 1 ms | 10 ms |
+| Preparing one picture | 0.2 to 0.4 ms | 0.2 ms |
+
+With 10,000 files open, the window used 324 MB and about 1% of one processor core when idle. The earlier web
+version took 1.7 s and 12.3 s for the first scan.
+
+The JavaScript and TypeScript reader was compared with TypeScript 6.0.3 on ten installed packages, about 37,000
+symbols and 11,600 imports. Every symbol, with its lines, was the same. Eleven imports differed, all of them
+`.` or `./`, which BloodVerse follows to the folder's index file.

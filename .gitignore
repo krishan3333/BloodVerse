@@ -1,12 +1,8 @@
-node_modules/
-dist/
+.blood/
 .bloodverse/
 bin/
 *.log
-test-results/
-playwright-report/
 fixtures/large-generated/
-fixtures/unsafe-paths/tmp/
 .env
 .env.*
 BLOODVERSE_PLAN.md
