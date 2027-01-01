@@ -1,14 +1,19 @@
 # BloodVerse
 
-See a codebase as a 3D city. Each building is a file, each block is a folder, and arrows show which file
-imports which. Pick a file to see who depends on it and what a change might reach.
+BloodVerse turns a project folder into a **3D city**. Each building represents a file, and each block
+groups files in a folder. Select a building to read its source and see which files depend on it.
 
-BloodVerse is a native desktop program written in [Blood](https://blood.exe): the scanner, the JavaScript and
-TypeScript reader, the 3D view, the window and the file watcher. There is no browser, server, account or upload.
+[![Watch the 48-second BloodVerse tour showing a project as a 3D city](docs/images/tour.webp)](docs/videos/bloodverse.mp4?raw=true)
 
-![The source of three.js as a city](docs/images/city.png)
+[Watch or download the tour](docs/videos/bloodverse.mp4?raw=true) · [MP4 file](docs/videos/bloodverse.mp4) · 48 seconds · 1080p · 9.6 MB
 
-![One file selected, with its importers in orange](docs/images/impact.png)
+**What needs testing if you change `pricing.ts`?** In the video's sample storefront, the cart and invoice
+import it directly. The checkout summary uses the cart, so it may need testing too. BloodVerse shows
+all three paths and lets you jump from a function name to its definition.
+
+BloodVerse is a native Windows app written in [Blood](https://blood.exe). It scans files locally,
+resolves JavaScript and TypeScript imports, and draws the resulting graph. It needs no server,
+account or upload.
 
 ## Start
 
@@ -21,33 +26,70 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 bin\bloodverse.exe "C:\path\to\project"
 ```
 
-Without a folder, the window opens on a start screen, and **Open folder** asks for one.
+You can also launch `bin\bloodverse.exe` and choose **Open a folder**.
 
-## Use
+### Try the included sample
+
+After building, open the [small project included in this repository](fixtures/mixed-repo).
+
+```powershell
+bin\bloodverse.exe fixtures\mixed-repo
+```
+
+1. Press **Ctrl+F**, type `session.ts`, then select `src/session.ts`.
+2. Look under **Imported by**. The file `src/auth.ts` imports `session.ts` directly.
+3. Check **May also be affected**. Both `src/index.ts` and `src/main.ts` depend on it through `auth.ts`.
+4. Select `current` in **Outline** to jump to its definition. The red diamond on `broken.ts` marks an
+   intentional error in this sample.
+
+## Review a change
+
+| In the tour | What to do |
+| --- | --- |
+| 0:07 · Explore | Drag to rotate and scroll to zoom. Taller buildings have more lines. Click a language to filter the view. |
+| 0:12 · Trace imports | Choose **Show imports** for the whole city. Select a file to see its imports in blue and its direct importers in orange. |
+| 0:23 · Plan tests | Follow the paths in **May also be affected** to find indirect dependencies and decide which tests to run. |
+| 0:31 · Review Git changes | Open **Changes** to list changed paths. Switch **Colour by** to **Git status** to locate them in the city. |
+| 0:37 · Follow edits | Save in your editor. While watching for changes, BloodVerse refreshes the view and keeps your selection if the file still exists. |
+| 0:40 · Export | Choose **Export JSON** to save a graph with relative paths and import relationships, without source text. |
+
+Green triangles mark added or untracked files. Amber discs mark modified or renamed files.
+Red diamonds flag structural errors or Git conflicts.
+
+<details>
+<summary>See a larger project with 780 files from three.js</summary>
+
+![The three.js file tree, city and project totals](docs/images/city.png)
+
+![One file selected, with its importers in orange](docs/images/impact.png)
+
+</details>
+
+## Controls
 
 | Do this | To |
 | --- | --- |
 | Drag, or the arrow keys | Turn the city |
 | Right drag, or Shift and drag | Move over the ground |
 | Wheel, or Page Up and Page Down | Go closer or further |
-| Click a building or a file in the list | Select it: outline, imports, importers and source |
+| Click a building or a file in the list | Inspect its outline, imports, importers and source |
 | Ctrl+F | Search by path |
 | Click a language | Show only that language |
 | Esc | Clear the selection, then the filters |
 | Home | See the whole city again |
-| F5 | Scan again. Changes are also noticed by themselves |
-| Ctrl+O, Ctrl+E | Open a folder, export the graph as JSON |
+| F5 | Rescan the folder |
+| Ctrl+O | Open a folder |
+| Ctrl+E | Export the graph as JSON |
 
-Taller buildings have more lines, on a logarithmic scale. Blue arrows are what the selected file imports, and
-orange ones are the files that import it. A sign above a building means: green triangle, added or untracked;
-amber disc, modified; red diamond, broken code or a Git conflict.
-
-There is a command line too:
+## Command line
 
 ```powershell
 bin\bloodverse-cli.exe scan FOLDER            # the graph as JSON
 bin\bloodverse-cli.exe impact FOLDER FILE     # what depends on FILE
+bin\bloodverse-cli.exe impact fixtures\mixed-repo src/session.ts
 ```
+
+The last command returns one direct importer and two indirect importers, matching the sample above.
 
 ## What it reads
 
@@ -56,6 +98,10 @@ bin\bloodverse-cli.exe impact FOLDER FILE     # what depends on FILE
 | JavaScript, TypeScript, JSX, TSX | Outline, imports, structural errors |
 | Blood | Outline |
 | Everything else | Size, lines, language, Git status |
+
+The default scan stops at 10,000 files. The city displays up to 1,000 buildings and 400 arrows.
+Large folders can appear as a single grey block. You can still search for individual scanned files.
+See [limits](docs/limitations.md) for details.
 
 ## Safety
 
