@@ -5,4 +5,7 @@ bin/
 fixtures/large-generated/
 .env
 .env.*
+
+# The maintainer's own notes
 BLOODVERSE_PLAN.md
+PROGRESS.md

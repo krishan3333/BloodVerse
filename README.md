@@ -65,12 +65,9 @@ bin\bloodverse-cli.exe impact FOLDER FILE     # what depends on FILE
 - Git is started with the repository's own hooks, filters and monitor switched off.
 - The exported graph has relative paths and no source text.
 
-## Work on it
+## Contribute
 
-```powershell
-powershell -ExecutionPolicy Bypass -File test.ps1          # lint and all tests, about 15 seconds
-powershell -ExecutionPolicy Bypass -File build.ps1 -All    # also builds the benchmark
-bin\bloodverse-bench.exe 10000
-```
+Found a bug, or want to add something? Pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to
+build, test and send a change.
 
-[How it is built](docs/architecture.md) · [Limits](docs/limitations.md) · [Toolchain](docs/toolchain.md) · [Progress](PROGRESS.md)
+More to read: [How it is built](docs/architecture.md) · [Limits](docs/limitations.md) · [Toolchain](docs/toolchain.md)
