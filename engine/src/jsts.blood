@@ -1,0 +1,415 @@
+namespace bloodverse
+
+/// An import as written. `literal` is false when the path is computed while the program runs.
+pub struct RawImport { specifier: str, line: u64, form: str, literal: bool }
+
+/// What one file says by itself, before its imports are matched to other files.
+pub struct Parsed { symbols: Vec<SymbolFact>, imports: Vec<RawImport>, diagnostics: Vec<Diagnostic> }
+
+const MAX_DIAGNOSTICS: u64 = 20
+const MAX_NESTING: u64 = 64
+
+priv struct Outline { symbols: Vec<SymbolFact> }
+
+fn text_of(s: [u8], t: Tok) -> str { std.text.from_utf8_lossy(s[t.start..t.end]) }
+
+/// The value of a string token. Escapes in import paths are rare, so a backslash is just dropped.
+fn value_of(s: [u8], t: Tok) -> str {
+    let end = if t.end > t.start + 1 && s[t.end - 1] == t.mark { t.end - 1 } else { t.end }
+    let raw = std.text.from_utf8_lossy(s[t.start + 1..end])
+    if raw.contains("\\") { raw.replace("\\", "") } else { raw }
+}
+
+fn is_literal(t: Tok) -> bool { t.kind == .Text || t.kind == .Template }
+fn is_open(t: Tok, mark: u8) -> bool { t.kind == .Open && t.mark == mark }
+fn is_punct(t: Tok, mark: u8) -> bool { t.kind == .Punct && t.mark == mark && t.end == t.start + 1 }
+fn is_arrow(s: [u8], t: Tok) -> bool { t.kind == .Punct && same(s, t, "=>") }
+
+/// The token after `i`, stepping over a whole bracket group.
+fn after(toks: [Tok], i: u64) -> u64 {
+    if toks[i].kind == .Open && toks[i].mate > i { toks[i].mate + 1 } else { i + 1 }
+}
+
+fn tok_at(toks: [Tok], i: u64) -> Tok {
+    if i < toks.len() { toks[i] } else { Tok { kind: .Punct, mark: 0, start: 0, end: 0, line: 0, end_line: 0 } }
+}
+
+fn last_line(toks: [Tok], i: u64) -> u64 {
+    if toks.len() == 0 { 1 } else { toks[std.num.min(i, toks.len() - 1)].end_line }
+}
+
+/// Whether a new line before token `i` ends the statement that token `i - 1` belongs to.
+fn breaks_line(s: [u8], toks: [Tok], i: u64) -> bool {
+    let a = toks[i - 1]
+    let b = toks[i]
+    if b.line <= a.end_line { return false }
+    if a.kind == .Punct || a.kind == .Open { return false }
+    if b.kind == .Punct && b.mark != '@' { return false }
+    if is_any_word(s, a, ["extends", "keyof", "typeof", "in", "is", "new", "await", "as", "infer", "satisfies"]) { return false }
+    !is_any_word(s, b, ["extends", "instanceof", "in", "as", "satisfies"])
+}
+
+fn skip_type_params(toks: [Tok], i: u64, end: u64) -> u64 {
+    if i >= end || !is_punct(toks[i], '<') { return i }
+    let depth: u64 = 0
+    let at = i
+    while at < end {
+        if is_punct(toks[at], '<') { depth += 1 }
+        if is_punct(toks[at], '>') {
+            depth -= 1
+            if depth == 0 { return at + 1 }
+        }
+        at = after(toks, at)
+    }
+    end
+}
+
+/// The token after `i` where a type is being read, so `<` always opens type arguments.
+fn after_in_type(toks: [Tok], i: u64, end: u64) -> u64 {
+    if is_punct(toks[i], '<') { skip_type_params(toks, i, end) } else { after(toks, i) }
+}
+
+/// Like `breaks_line` where a type is being read: there a `>` ends the type and is no operator.
+fn breaks_type(s: [u8], toks: [Tok], i: u64) -> bool {
+    breaks_line(s, toks, i) || (is_punct(toks[i - 1], '>') && toks[i].line > toks[i - 1].end_line && (toks[i].kind != .Punct || toks[i].mark == '@' || toks[i].mark == '*') && toks[i].kind != .Close)
+}
+
+/// The token after the type that starts at `i`.
+fn type_end(s: [u8], toks: [Tok], i: u64, end: u64) -> u64 {
+    let at = i
+    while at < end {
+        let t = toks[at]
+        if is_punct(t, ',') || is_punct(t, ';') || t.kind == .Close || (at > i && breaks_type(s, toks, at)) { return at }
+        at = after_in_type(toks, at, end)
+    }
+    end
+}
+
+/// The token after the return type that may follow a parameter list ending before `i`.
+fn signature_end(s: [u8], toks: [Tok], i: u64, end: u64) -> u64 {
+    if i < end && breaks_type(s, toks, i) { i } else { type_end(s, toks, i, end) }
+}
+
+/// The token after `<...>` when `i` starts the type arguments of a call such as `f<A, B>(x)`, or
+/// `i` when it is a comparison.
+fn skip_call_types(toks: [Tok], i: u64, end: u64) -> u64 {
+    if i == 0 || !is_punct(toks[i], '<') || toks[i - 1].kind != .Name { return i }
+    let next = skip_type_params(toks, i, end)
+    if next >= end || !is_punct(toks[next - 1], '>') || !(is_open(toks[next], '(') || toks[next].kind == .Template) { return i }
+    for k in i..next { if is_punct(toks[k], ';') || (toks[k].kind == .Punct && toks[k].end == toks[k].start + 2 && toks[k].mark == '&') { return i } }
+    next
+}
+
+/// The token after the expression that starts at `i`: a `,`, a `;`, a closer or a new line.
+fn expression_end(s: [u8], toks: [Tok], i: u64, end: u64) -> u64 {
+    let at = i
+    while at < end {
+        let t = toks[at]
+        if is_punct(t, ',') || is_punct(t, ';') || t.kind == .Close { return at }
+        if at > i && breaks_line(s, toks, at) { return at }
+        let args = skip_call_types(toks, at, end)
+        at = if args > at { args } else { after(toks, at) }
+    }
+    end
+}
+
+/// From just after a parameter list to the function's `{`, or `end` when there is no body.
+fn find_body(s: [u8], toks: [Tok], i: u64, end: u64) -> u64 {
+    let at = i
+    let in_type = false
+    while at < end {
+        let t = toks[at]
+        if is_punct(t, ';') || t.kind == .Close { return end }
+        if is_open(t, '{') {
+            // In a return type, an object type follows `:` or an operator.
+            let p = toks[at - 1]
+            let typed = in_type && (p.kind == .Punct && p.mark != '>' || is_any_word(s, p, ["extends", "is", "keyof"]))
+            if !typed { return at }
+        } else if breaks_type(s, toks, at) { return end }
+        if is_punct(t, ':') { in_type = true }
+        at = after_in_type(toks, at, end)
+    }
+    end
+}
+
+fn skip_decorators(toks: [Tok], i: u64, end: u64) -> u64 {
+    let at = i
+    while at < end && is_punct(toks[at], '@') {
+        at += 2
+        while at < end && is_punct(toks[at], '.') { at += 2 }
+        if at < end && is_open(toks[at], '(') { at = after(toks, at) }
+    }
+    std.num.min(at, end)
+}
+
+/// Whether a statement starts at token `i`, which is not the first in its block.
+fn starts_statement(s: [u8], toks: [Tok], i: u64) -> bool {
+    let p = toks[i - 1]
+    is_punct(p, ';') || (p.kind == .Close && p.mark == '}') || breaks_type(s, toks, i)
+}
+
+fn symbol(mut o: Outline, name: str, kind: str, from: u64, to: u64) {
+    o.symbols.push(SymbolFact { name: name.clone(), kind: kind.clone(), startLine: .Some(from), endLine: .Some(std.num.max(from, to)) })
+}
+
+/// Whether the value at `i` is a function (`f`), a class (`c`) or something else (`-`).
+fn value_kind(s: [u8], toks: [Tok], i: u64, end: u64) -> u8 {
+    if i >= end { return '-' }
+    let at = if is_word(s, toks[i], "async") { i + 1 } else { i }
+    if at >= end { return '-' }
+    if is_word(s, toks[at], "function") {
+        while at < end && !is_open(toks[at], '{') { at = after_in_type(toks, at, end) }
+        // A function that is called at once, `function () {}()`, is not the value.
+        let next = if at < end { after(toks, at) } else { end }
+        return if next < end && (is_open(toks[next], '(') || is_punct(toks[next], '.')) { '-' } else { 'f' }
+    }
+    if is_word(s, toks[at], "class") { return 'c' }
+    if toks[at].kind == .Name { return if is_arrow(s, tok_at(toks, at + 1)) { 'f' } else { '-' } }
+    at = skip_type_params(toks, at, end)
+    if at >= end || !is_open(toks[at], '(') { return '-' }
+    let next = after(toks, at)
+    if next >= end { return '-' }
+    if is_arrow(s, toks[next]) { return 'f' }
+    if !is_punct(toks[next], ':') { return '-' }
+    // `(a): T => a`: a return type, then the arrow.
+    while next < end && !is_punct(toks[next], ';') && !is_punct(toks[next], ',') && toks[next].kind != .Close {
+        if is_arrow(s, toks[next]) { return 'f' }
+        next = after_in_type(toks, next, end)
+    }
+    '-'
+}
+
+/// The token after the value that starts at `i`. An arrow function's return type is read as a type.
+fn value_end(s: [u8], toks: [Tok], i: u64, end: u64) -> u64 {
+    let at = i
+    while value_kind(s, toks, at, end) == 'f' && !is_word(s, toks[at], "function") && !is_word(s, tok_at(toks, at + 1), "function") {
+        while at < end && !is_arrow(s, toks[at]) { at = after_in_type(toks, at, end) }
+        at += 1
+    }
+    if at >= end { end } else { expression_end(s, toks, at, end) }
+}
+
+/// One function from its `function` keyword. Returns the token after it.
+fn outline_function(s: [u8], toks: [Tok], i: u64, end: u64, line: u64, scope: str, mut o: Outline) -> u64 {
+    let at = i + 1
+    if at < end && is_punct(toks[at], '*') { at += 1 }
+    let name = "default"
+    if at < end && toks[at].kind == .Name { name = text_of(s, toks[at]); at += 1 }
+    at = skip_type_params(toks, at, end)
+    if at >= end || !is_open(toks[at], '(') { return at }
+    let params = after(toks, at)
+    let body = find_body(s, toks, params, end)
+    let next = if body < end { after(toks, body) } else { signature_end(s, toks, params, end) }
+    symbol(mut o, "$scope$name", "function", line, last_line(toks, next - 1))
+    next
+}
+
+fn outline_members(s: [u8], toks: [Tok], from: u64, end: u64, class_name: str, mut o: Outline) {
+    let at = from
+    while at < end {
+        if is_punct(toks[at], ';') { at += 1; continue }
+        let member_start = at
+        let line = toks[at].line
+        at = skip_decorators(toks, at, end)
+        // A word is a modifier only when a member name follows it.
+        while at + 1 < end && is_any_word(s, toks[at], ["public", "private", "protected", "static", "readonly", "abstract", "override", "async", "get", "set", "declare", "accessor"]) {
+            let n = toks[at + 1]
+            if !(n.kind == .Name || n.kind == .Text || n.kind == .Number || is_open(n, '[') || is_punct(n, '*') || is_open(n, '{')) { break }
+            at += 1
+        }
+        if at < end && is_punct(toks[at], '*') { at += 1 }
+        if at >= end { return }
+        if is_open(toks[at], '{') { at = after(toks, at); continue }
+        let key = toks[at]
+        let next = after(toks, at)
+        let name = if key.kind == .Open && next <= toks.len() {
+            std.text.from_utf8_lossy(s[key.start..toks[next - 1].end])
+        } else { text_of(s, key) }
+        if next < end && (is_punct(toks[next], '?') || is_punct(toks[next], '!')) { next += 1 }
+        let params = skip_type_params(toks, next, end)
+        if params < end && is_open(toks[params], '(') {
+            let tail = after(toks, params)
+            let body = find_body(s, toks, tail, end)
+            at = if body < end { after(toks, body) } else { signature_end(s, toks, tail, end) }
+            symbol(mut o, "$class_name.$name", "method", line, last_line(toks, at - 1))
+        } else {
+            let eq = next
+            while eq < end && !is_punct(toks[eq], '=') && !is_punct(toks[eq], ';') && !(eq > next && breaks_type(s, toks, eq)) { eq = after_in_type(toks, eq, end) }
+            if eq < end && is_punct(toks[eq], '=') {
+                at = value_end(s, toks, eq + 1, end)
+                if value_kind(s, toks, eq + 1, end) == 'f' { symbol(mut o, "$class_name.$name", "method", line, last_line(toks, at - 1)) }
+            } else { at = eq }
+        }
+        if at <= member_start { at = member_start + 1 }
+    }
+}
+
+fn outline_class(s: [u8], toks: [Tok], i: u64, end: u64, line: u64, scope: str, mut o: Outline) -> u64 {
+    let at = i + 1
+    let name = "default"
+    if at < end && toks[at].kind == .Name && !is_any_word(s, toks[at], ["extends", "implements"]) { name = text_of(s, toks[at]); at += 1 }
+    at = skip_type_params(toks, at, end)
+    while at < end && !is_open(toks[at], '{') {
+        at = after_in_type(toks, at, end)
+    }
+    if at >= end { return end }
+    let next = after(toks, at)
+    let full = "$scope$name"
+    symbol(mut o, full, "class", line, last_line(toks, next - 1))
+    outline_members(s, toks, at + 1, std.num.min(toks[at].mate, end), full, mut o)
+    next
+}
+
+fn outline_variables(s: [u8], toks: [Tok], i: u64, end: u64, scope: str, mut o: Outline) -> u64 {
+    let at = i
+    loop {
+        if at >= end { return end }
+        let named = toks[at].kind == .Name
+        let line = toks[at].line
+        let name = if named { text_of(s, toks[at]) } else { "" }
+        at = after(toks, at)
+        while at < end && !is_punct(toks[at], '=') && !is_punct(toks[at], ',') && !is_punct(toks[at], ';') {
+            if toks[at].kind == .Close || breaks_type(s, toks, at) || is_any_word(s, toks[at], ["of", "in"]) { return at }
+            at = after_in_type(toks, at, end)
+        }
+        if at < end && is_punct(toks[at], '=') {
+            let kind = value_kind(s, toks, at + 1, end)
+            at = value_end(s, toks, at + 1, end)
+            if named && kind == 'f' { symbol(mut o, "$scope$name", "function", line, last_line(toks, at - 1)) }
+            if named && kind == 'c' { symbol(mut o, "$scope$name", "class", line, last_line(toks, at - 1)) }
+        }
+        if at >= end || !is_punct(toks[at], ',') { return at }
+        at += 1
+    }
+}
+
+/// Top-level declarations between two tokens, and those of namespaces inside.
+fn outline_block(s: [u8], toks: [Tok], from: u64, end: u64, scope: str, depth: u64, mut o: Outline) {
+    let at = from
+    let fresh = true
+    while at < end {
+        let t = toks[at]
+        if !fresh && !starts_statement(s, toks, at) {
+            at = after(toks, at)
+            continue
+        }
+        fresh = false
+        let line = t.line
+        let i = skip_decorators(toks, at, end)
+        while i + 1 < end && (is_any_word(s, toks[i], ["export", "default", "declare", "abstract", "async"]) || (is_word(s, toks[i], "const") && is_word(s, toks[i + 1], "enum"))) { i += 1 }
+        let k = tok_at(toks, i)
+        let n = tok_at(toks, i + 1)
+        if is_word(s, k, "function") { at = outline_function(s, toks, i, end, line, scope, mut o) }
+        else if is_word(s, k, "class") { at = outline_class(s, toks, i, end, line, scope, mut o) }
+        else if is_any_word(s, k, ["const", "let", "var"]) && i + 1 < end { at = outline_variables(s, toks, i + 1, end, scope, mut o) }
+        else if is_any_word(s, k, ["interface", "enum"]) && n.kind == .Name {
+            let b = i + 2
+            while b < end && !is_open(toks[b], '{') { b = after_in_type(toks, b, end) }
+            at = if b < end { after(toks, b) } else { end }
+            symbol(mut o, "$scope${text_of(s, n)}", if is_word(s, k, "enum") { "enum" } else { "interface" }, line, last_line(toks, at - 1))
+        } else if is_word(s, k, "type") && n.kind == .Name && (is_punct(tok_at(toks, i + 2), '=') || is_punct(tok_at(toks, i + 2), '<')) {
+            let eq = skip_type_params(toks, i + 2, end)
+            at = type_end(s, toks, std.num.min(eq + 1, end), end)
+            symbol(mut o, "$scope${text_of(s, n)}", "type", line, last_line(toks, at - 1))
+        } else if is_any_word(s, k, ["namespace", "module"]) && (n.kind == .Name || n.kind == .Text) && depth < MAX_NESTING {
+            let b = i + 2
+            while b < end && (is_punct(toks[b], '.') || toks[b].kind == .Name) { b += 1 }
+            if b < end && is_open(toks[b], '{') {
+                let name = if n.kind == .Text { value_of(s, n) } else { std.text.from_utf8_lossy(s[n.start..toks[b - 1].end]) }
+                outline_block(s, toks, b + 1, std.num.min(toks[b].mate, end), "$scope$name.", depth + 1, mut o)
+                at = after(toks, b)
+            } else { at = i + 1 }
+        } else if is_word(s, k, "global") && is_open(n, '{') && depth < MAX_NESTING {
+            outline_block(s, toks, i + 2, std.num.min(n.mate, end), "${scope}global.", depth + 1, mut o)
+            at = after(toks, i + 1)
+        } else { at = after(toks, std.num.min(i, end - 1)) }
+    }
+}
+
+fn add_import(mut out: Vec<RawImport>, s: [u8], form: str, line: u64, t: Tok) {
+    let literal = is_literal(t)
+    // A computed path is source text, so it is described and not copied.
+    out.push(RawImport { specifier: if literal { value_of(s, t) } else { "<expression>" }, line, form: form.clone(), literal })
+}
+
+/// The string after `from` in an import or export clause that starts at `i`, if it has one.
+fn find_from(s: [u8], toks: [Tok], i: u64) -> Option<u64> {
+    let at = i
+    while at < toks.len() {
+        let t = toks[at]
+        if is_word(s, t, "from") && tok_at(toks, at + 1).kind == .Text { return .Some(at + 1) }
+        if !(t.kind == .Name || is_open(t, '{') || is_punct(t, ',') || is_punct(t, '*')) { return .None }
+        at = after(toks, at)
+    }
+    .None
+}
+
+fn find_imports(s: [u8], toks: [Tok], types_only: bool) -> Vec<RawImport> {
+    let out: Vec<RawImport> = []
+    let i: u64 = 0
+    while i < toks.len() {
+        let t = toks[i]
+        i += 1
+        if t.kind != .Name { continue }
+        let n = tok_at(toks, i)
+        let member = i >= 2 && toks[i - 2].kind == .Punct && toks[i - 2].mark == '.'
+            || i >= 2 && toks[i - 2].kind == .Punct && same(s, toks[i - 2], "?.")
+        if member { continue }
+        if is_word(s, t, "import") {
+            if is_open(n, '(') {
+                let typed = i >= 2 && is_word(s, toks[i - 2], "typeof") || i >= 4 && is_punct(toks[i - 2], '=') && is_word(s, toks[i - 4], "type")
+                let arg = tok_at(toks, i + 1)
+                let whole = tok_at(toks, i + 2)
+                // `import('x').Name` names a type: a promise has only these three members.
+                let member = tok_at(toks, n.mate + 2)
+                if types_only || (is_punct(tok_at(toks, n.mate + 1), '.') && member.kind == .Name && !is_any_word(s, member, ["then", "catch", "finally"])) { typed = true }
+                let simple = is_literal(arg) && (whole.kind == .Close || is_punct(whole, ','))
+                if arg.kind != .Close { add_import(mut out, s, if typed { "import" } else { "dynamic" }, t.line, if simple { arg } else { n }) }
+            } else if n.kind == .Text { add_import(mut out, s, "import", t.line, n) }
+            else if is_punct(tok_at(toks, i + 1), '=') && is_word(s, tok_at(toks, i + 2), "require") {
+                add_import(mut out, s, "require", t.line, tok_at(toks, i + 4))
+                i += 3
+            } else if find_from(s, toks, i) is .Some(at) { add_import(mut out, s, "import", t.line, toks[at]); i = at }
+        } else if is_word(s, t, "export") {
+            if is_punct(n, '*') || is_open(n, '{') || (is_word(s, n, "type") && (is_open(tok_at(toks, i + 1), '{') || is_punct(tok_at(toks, i + 1), '*'))) {
+                if find_from(s, toks, i) is .Some(at) { add_import(mut out, s, "reexport", t.line, toks[at]); i = at }
+            }
+        } else if is_word(s, t, "require") && is_open(n, '(') && !types_only {
+            let declared = i >= 2 && is_word(s, toks[i - 2], "function")
+            let arg = tok_at(toks, i + 1)
+            let only = is_literal(arg) && n.mate == i + 2
+            let several = false
+            let at = i + 1
+            while at < n.mate && at < toks.len() { if is_punct(toks[at], ',') { several = true }; at = after(toks, at) }
+            if !declared && !several && n.mate > i + 1 { add_import(mut out, s, "require", t.line, if only { arg } else { n }) }
+        }
+    }
+    out.sort_by({ (a: RawImport, b: RawImport) -> Ordering =>
+        let first = a.line.cmp(b.line)
+        if first != .Equal { first } else { std.text.cmp(a.specifier, b.specifier) }
+    })
+    out
+}
+
+/// Outlines one JavaScript or TypeScript file. Only bracket, string, template and comment errors
+/// are found; other syntax errors are not.
+pub fn parse_module(path: str, s: [u8]) -> Parsed {
+    let low = std.text.ascii_lower_str(path)
+    // Plain `.js` files often hold JSX. In `.ts` files `<T>x` is a cast.
+    let jsx = !(low.ends_with(".ts") || low.ends_with(".mts") || low.ends_with(".cts"))
+    let Lexed { toks, problems } = lex_js(s, jsx)
+    if jsx && !problems.is_empty() && !low.ends_with("x") {
+        // Minified code can look like JSX. The reading with fewer problems is the right one.
+        let plain = lex_js(s, false)
+        if plain.problems.len() < problems.len() { toks = plain.toks.clone(); problems = plain.problems.clone() }
+    }
+    let o = Outline { symbols: [] }
+    outline_block(s, toks, 0, toks.len(), "", 0, mut o)
+    let diagnostics: Vec<Diagnostic> = []
+    for p in problems {
+        if diagnostics.len() >= MAX_DIAGNOSTICS { break }
+        diagnostics.push(Diagnostic { path: path.clone(), line: .Some(p.line), severity: "error", source: "bloodverse", message: p.message.clone() })
+    }
+    let Outline { symbols } = move o
+    Parsed { symbols, imports: find_imports(s, toks, low.ends_with(".d.ts") || low.ends_with(".d.mts") || low.ends_with(".d.cts")), diagnostics }
+}

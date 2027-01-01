@@ -1,0 +1,73 @@
+namespace app.cli
+
+@derive(Copy, std.Show)
+enum CliError { Usage, UnknownFile }
+
+const USAGE: str = "usage: bloodverse-cli scan FOLDER [--max-files N] | impact FOLDER FILE | bench FOLDER"
+
+fn limits_from(args: Vec<str>) -> bloodverse.Limits fails { CliError } {
+    let limits = bloodverse.Limits {}
+    for i in 2..args.len() {
+        if args[i] != "--max-files" { continue }
+        if i + 1 >= args.len() { fail .Usage }
+        limits.max_files = try { std.num.parse_u64(args[i + 1])? } catch { _ => fail .Usage }
+    }
+    limits
+}
+
+fn first_graph(root: str, limits: bloodverse.Limits) -> bloodverse.Graph
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, bloodverse.EngineError, CliError } {
+    let s = bloodverse.open_session(root, limits)?
+    let bloodverse.Update { graph, .. } = s.refresh()?
+    let .Some(g) = move graph else { fail .UnknownFile }
+    g
+}
+
+fn ms_since(t: u64) -> str needs { std.sys.Clock } { "${(std.sys.Clock.now() - t) / 1_000_000} ms" }
+
+fn run(args: Vec<str>) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, bloodverse.EngineError, CliError } {
+    if args.len() < 2 { fail .Usage }
+    let limits = limits_from(args)?
+    if args[0] == "scan" { return std.json.encode(first_graph(args[1], limits)?) }
+    if args[0] == "impact" && args.len() == 3 {
+        let m = bloodverse.Model.from_graph(first_graph(args[1], limits)?)
+        let .Some(at) = m.find(args[2]) else { fail .UnknownFile }
+        return std.json.encode(m.impact(at))
+    }
+    if args[0] == "bench" {
+        let s = bloodverse.open_session(args[1], limits)?
+        let t = std.sys.Clock.now()
+        let bloodverse.Update { graph, .. } = s.refresh()?
+        let .Some(g) = move graph else { fail .UnknownFile }
+        let out = "first scan ${ms_since(t)}"
+        t = std.sys.Clock.now()
+        let _ = s.refresh()?
+        out.push("\nrescan, nothing changed ${ms_since(t)}")
+        t = std.sys.Clock.now()
+        let m = bloodverse.Model.from_graph(move g)
+        out.push("\nindex ${ms_since(t)}")
+        t = std.sys.Clock.now()
+        let city = bloodverse.layout_city(m, bloodverse.BUDGET)
+        out.push("\nlayout ${ms_since(t)}, ${city.buildings.len()} buildings for ${m.graph.stats.files} files")
+        return out
+    }
+    fail .Usage
+}
+
+/// stdout carries only the answer. Exit status: 0 done, 2 usage, 3 file error, 4 bad data, 5 unknown file.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try {
+            let out = run(std.os.args())?
+            std.sys.Stdio.write_out("$out\n")?
+            0
+        } catch {
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("bloodverse: cannot read $path"); 3 },
+            bloodverse.EngineError.BadInput { message } => { std.sys.Stdio.eprintln("bloodverse: $message"); 4 },
+            CliError.Usage => { std.sys.Stdio.eprintln(USAGE); 2 },
+            CliError.UnknownFile => { std.sys.Stdio.eprintln("bloodverse: that file is not in the scan"); 5 },
+
+        }
+    }
+}

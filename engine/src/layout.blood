@@ -1,0 +1,157 @@
+namespace bloodverse
+
+// Places folders as nested blocks that never overlap. The same graph always gives the same city.
+
+/// Buildings drawn at most. Past this, deeper folders become one cluster each.
+pub const BUDGET: u64 = 1000
+
+const CELL: f32 = 1.3
+const BODY: f32 = 1.0
+const PAD: f32 = 0.7
+const MAX_HEIGHT: f32 = 10.0
+const TALLEST_LINES: f32 = 5000.0
+
+@derive(Copy, Eq)
+pub enum What { File { node: u64 }, Cluster { folder: u64 }, More { folder: u64 } }
+
+/// `x` and `z` are the centre of its square footprint.
+@derive(Copy)
+pub struct Building { pub what: What, pub x: f32, pub z: f32, pub width: f32, pub height: f32, pub files: u64 }
+
+@derive(Copy)
+pub struct District { pub folder: u64, pub depth: u64, pub x: f32, pub z: f32, pub width: f32, pub length: f32 }
+
+pub struct City { pub buildings: Vec<Building>, pub districts: Vec<District>, pub width: f32, pub length: f32, pub shown_files: u64 }
+
+@derive(Copy)
+priv enum Shape { Grid { folder: u64, count: u64 }, Single { what: What, files: u64 }, Nested { block: u64 } }
+priv struct Item { shape: Shape, width: f32, length: f32, x: f32 = 0.0, z: f32 = 0.0 }
+priv struct Block { folder: u64, depth: u64, items: Vec<Item>, width: f32, length: f32 }
+
+/// Log scale, capped, so one huge file does not flatten the rest.
+pub fn height_of(lines: Option<u64>) -> f32 {
+    let .Some(n) = lines else { return 0.2 }
+    0.3 + (MAX_HEIGHT - 0.3) * std.f32.min(1.0, std.f32.log2(1.0 + n.to_f32()) / std.f32.log2(1.0 + TALLEST_LINES))
+}
+
+fn cluster_width(files: u64) -> f32 { BODY + std.f32.min(4.0, std.f32.log10(1.0 + files.to_f32()) * 1.5) }
+
+fn ceil_div(a: u64, b: u64) -> u64 { (a + b - 1) / b }
+
+fn square_side(n: u64) -> u64 {
+    let side: u64 = 1
+    while side * side < n { side += 1 }
+    side
+}
+
+fn single(what: What, files: u64) -> Item {
+    let w = cluster_width(files) + PAD
+    Item { shape: .Single { what, files }, width: w, length: w }
+}
+
+/// Measures a folder and the open folders in it. Blocks go into `blocks`; the answer is its index.
+fn measure(m: Model, open: Vec<bool>, at: u64, depth: u64, root_files: u64, mut blocks: Vec<Block>) -> u64 {
+    let f = m.folders[at]
+    let count = if at == 0 { root_files } else { f.files.len() }
+    let items: Vec<Item> = []
+    if count > 0 {
+        let columns = square_side(count)
+        items.push(Item { shape: .Grid { folder: at, count }, width: columns.to_f32() * CELL, length: ceil_div(count, columns).to_f32() * CELL })
+    }
+    if count < f.files.len() { items.push(single(.More { folder: at }, f.files.len() - count)) }
+    let inner: Vec<Item> = []
+    for c in f.folders {
+        if open[c] {
+            let b = measure(m, open, c, depth + 1, root_files, mut blocks)
+            inner.push(Item { shape: .Nested { block: b }, width: blocks[b].width, length: blocks[b].length })
+        } else { inner.push(single(.Cluster { folder: c }, m.folders[c].total)) }
+    }
+    // Deepest first, so rows waste little room. The sort is stable, so names break ties.
+    inner.sort_by({ (a: Item, b: Item) -> Ordering => if a.length > b.length { .Less } else if a.length < b.length { .Greater } else { .Equal } })
+    for i in move inner { items.push(move i) }
+
+    let area: f32 = 0.0
+    let widest: f32 = 0.0
+    for i in items { area += i.width * i.length; widest = std.f32.max(widest, i.width) }
+    let target = std.f32.max(area.sqrt() * 1.2, widest) + 0.0001
+    let (x, z, row, width) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    for i in 0..items.len() {
+        if x > 0.0 && x + items[i].width > target { z += row + PAD; x = 0.0; row = 0.0 }
+        items[i].x = x
+        items[i].z = z
+        x += items[i].width + PAD
+        width = std.f32.max(width, x - PAD)
+        row = std.f32.max(row, items[i].length)
+    }
+    blocks.push(Block { folder: at, depth, items, width: std.f32.max(width, CELL) + PAD * 2.0, length: std.f32.max(z + row, CELL) + PAD * 2.0 })
+    blocks.len() - 1
+}
+
+fn place(m: Model, blocks: Vec<Block>, at: u64, x: f32, z: f32, mut city: City) {
+    let b = blocks[at]
+    city.districts.push(District { folder: b.folder, depth: b.depth, x: x + b.width / 2.0, z: z + b.length / 2.0, width: b.width, length: b.length })
+    for i in b.items {
+        let (left, top) = (x + PAD + i.x, z + PAD + i.z)
+        match i.shape {
+            .Nested { block } => place(m, blocks, block, left, top, mut city)
+            .Single { what, files } => city.buildings.push(Building {
+                what, files, width: cluster_width(files), height: 0.8 + std.f32.log10(1.0 + files.to_f32()), x: left + i.width / 2.0, z: top + i.length / 2.0,
+            })
+            .Grid { folder, count } => {
+                let columns = square_side(count)
+                for k in 0..count {
+                    let node = m.folders[folder].files[k]
+                    city.buildings.push(Building {
+                        what: .File { node }, files: 1, width: BODY, height: height_of(m.graph.nodes[node].loc),
+                        x: left + ((k % columns).to_f32() + 0.5) * CELL, z: top + ((k / columns).to_f32() + 0.5) * CELL,
+                    })
+                    city.shown_files += 1
+                }
+            }
+        }
+    }
+}
+
+pub fn layout_city(m: Model, budget: u64) -> City {
+    let open: Vec<bool> = Vec.filled(m.folders.len(), false)
+    open[0] = true
+    let folders = m.folders[0].folders.len()
+    let room = if budget > folders { budget - folders } else { 1 }
+    let root_files = std.num.min(m.folders[0].files.len(), std.num.max(room, 1))
+    let used = root_files + folders
+    // Breadth first, so every part of the project opens before any part opens deeply.
+    let queue = m.folders[0].folders.clone()
+    let next: u64 = 0
+    while next < queue.len() {
+        let f = queue[next]
+        next += 1
+        let cost = m.folders[f].files.len() + m.folders[f].folders.len()
+        if used + cost > budget + 1 { continue }
+        used = used + cost - 1
+        open[f] = true
+        for c in m.folders[f].folders { queue.push(c) }
+    }
+    let blocks: Vec<Block> = []
+    let top = measure(m, open, 0, 0, root_files, mut blocks)
+    let city = City { buildings: [], districts: [], width: blocks[top].width, length: blocks[top].length, shown_files: 0 }
+    place(m, blocks, top, 0.0 - city.width / 2.0, 0.0 - city.length / 2.0, mut city)
+    city
+}
+
+/// For each node, the building that stands for it: its own, or the closest cluster around it.
+pub fn buildings_by_node(m: Model, city: City) -> Vec<Option<u64>> {
+    let out: Vec<Option<u64>> = Vec.filled(m.graph.nodes.len(), Option<u64>.None)
+    for b in 0..city.buildings.len() {
+        match city.buildings[b].what {
+            .File { node } => out[node] = .Some(b)
+            .Cluster { folder } => mark_inside(m, folder, b, mut out)
+            .More { folder } => { for f in m.folders[folder].files { if out[f].is_none() { out[f] = .Some(b) } } }
+        }
+    }
+    out
+}
+
+fn mark_inside(m: Model, folder: u64, b: u64, mut out: Vec<Option<u64>>) {
+    for f in m.folders[folder].files { out[f] = .Some(b) }
+    for c in m.folders[folder].folders { mark_inside(m, c, b, mut out) }
+}

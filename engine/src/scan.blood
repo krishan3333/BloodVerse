@@ -17,7 +17,14 @@ priv struct Scan {
     truncated: bool,
 }
 
-priv struct Inspected { bytes: u64, loc: Option<u64>, content: str, fingerprint: str }
+priv struct Inspected { bytes: u64, loc: Option<u64>, content: str, fingerprint: str, parsed: Option<Parsed> = .None }
+
+/// Analysis of files by path, with the fingerprint each one was made from.
+pub struct Cached { fingerprint: str, parsed: Parsed }
+
+priv struct Read { entry: FileEntry, parsed: Option<Parsed> }
+
+pub struct ScanResult { pub inventory: Inventory, pub parsed: Map<str, Cached> }
 
 /// Lines in `data`: every `\n`, plus a last line with no newline at its end.
 pub fn count_lines(data: [u8]) -> u64 {
@@ -43,7 +50,13 @@ fn child_path(rel: str, name: str) -> str {
     if rel.is_empty() { name.clone() } else { "$rel/$name" }
 }
 
-fn inspect(full: str, limits: Limits) -> Inspected needs { std.sys.Fs } fails { std.sys.IoError } {
+fn is_analysed(language: str) -> bool { language == "typescript" || language == "javascript" || language == "blood" }
+
+fn analyse(path: str, language: str, data: [u8]) -> Parsed {
+    if language == "blood" { Parsed { symbols: outline_blood(data), imports: [], diagnostics: [] } } else { parse_module(path, data) }
+}
+
+fn inspect(full: str, f: Found, limits: Limits, known: Map<str, Cached>) -> Inspected needs { std.sys.Fs } fails { std.sys.IoError } {
     let st = std.sys.Fs.lstat(full)?
     let by_time = "s${st.len}-${st.modified.ns}"
     if st.len > limits.max_file_bytes {
@@ -56,7 +69,13 @@ fn inspect(full: str, limits: Limits) -> Inspected needs { std.sys.Fs } fails { 
     if looks_binary(data) {
         return Inspected { bytes: data.len(), loc: .None, content: "binary", fingerprint }
     }
-    Inspected { bytes: data.len(), loc: .Some(count_lines(data)), content: "text", fingerprint }
+    let parsed: Option<Parsed> = .None
+    let language = detect_language(f.name)
+    if is_analysed(language) {
+        let same = if known.get_view(f.path) is .Some(k) { k.fingerprint == fingerprint } else { false }
+        if !same { parsed = .Some(analyse(f.path, language, data)) }
+    }
+    Inspected { bytes: data.len(), loc: .Some(count_lines(data)), content: "text", fingerprint, parsed }
 }
 
 fn note(mut s: Scan, path: str, reason: str) {
@@ -73,19 +92,16 @@ fn add_ignore_rules(mut s: Scan, rel: str, path: str) needs { std.sys.Fs } {
     }
 }
 
-fn read_entry(root: str, limits: Limits, f: Found) -> FileEntry needs { std.sys.Fs } {
-    let got = try { inspect(host_path(root, f.path), limits)? } catch {
+fn read_entry(root: str, limits: Limits, f: Found, known: Map<str, Cached>) -> Read needs { std.sys.Fs } {
+    let got = try { inspect(host_path(root, f.path), f, limits, known)? } catch {
         std.sys.IoError { .. } => Inspected { bytes: 0, loc: .None, content: "unreadable", fingerprint: "unreadable" },
     }
-    FileEntry {
-        path: f.path.clone(),
-        name: f.name.clone(),
-        parent: f.parent.clone(),
-        language: detect_language(f.name),
-        bytes: got.bytes,
-        loc: got.loc,
-        content: got.content.clone(),
-        fingerprint: got.fingerprint.clone(),
+    let Inspected { bytes, loc, content, fingerprint, parsed } = move got
+    Read {
+        entry: FileEntry {
+            path: f.path.clone(), name: f.name.clone(), parent: f.parent.clone(), language: detect_language(f.name), bytes, loc, content, fingerprint,
+        },
+        parsed,
     }
 }
 
@@ -149,11 +165,19 @@ fn visit(mut s: Scan, rel: str, depth: u64) needs { std.sys.Fs } {
     s.ignore.rewind(mark)
 }
 
-/// Reads the folder tree under `root` without following links or writing anything.
+/// The files and folders under `root`, without analysis of their contents.
+pub fn scan(root: str, limits: Limits, fold_case: bool) -> Inventory
+    needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let ScanResult { inventory, .. } = scan_files(root, limits, fold_case, Map.new())?
+    inventory
+}
+
+/// Reads the folder tree under `root` without following links or writing anything. JavaScript and
+/// TypeScript files are analysed on the way, except those that `known` already covers.
 ///
 /// Files are read in parallel. Windows Defender spends about 30 ms on each new file that an
 /// unsigned program opens, so reading a fresh clone one file at a time would take minutes.
-pub fn scan(root: str, limits: Limits, fold_case: bool) -> Inventory
+pub fn scan_files(root: str, limits: Limits, fold_case: bool, move known: Map<str, Cached>) -> ScanResult
     needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     if std.sys.Fs.lstat(root)?.kind != .Dir { fail std.sys.IoError { kind: .NotDir, path: root.clone() } }
     let ignore = walk.Ignore.empty()
@@ -169,12 +193,22 @@ pub fn scan(root: str, limits: Limits, fold_case: bool) -> Inventory
         truncated: false,
     }
     visit(mut s, "", 0)
-    let files = std.tasks.par_map_dynamic(s.found, 4) { f => read_entry(root, limits, f) }
-    for f in files {
-        if f.content == "unreadable" { note(mut s, f.path, "file could not be read") }
+    let reads = std.tasks.par_map_dynamic(s.found, 4) { f => read_entry(root, limits, f, known) }
+    let files: Vec<FileEntry> = []
+    let parsed: Map<str, Cached> = Map.new()
+    for r in move reads {
+        let Read { entry, parsed: fresh } = move r
+        if entry.content == "unreadable" { note(mut s, entry.path, "file could not be read") }
+        if move fresh is .Some(p) {
+            parsed.insert(entry.path.clone(), Cached { fingerprint: entry.fingerprint.clone(), parsed: move p })
+        } else if entry.content == "text" && is_analysed(entry.language) {
+            if known.remove(entry.path) is .Some(old) { parsed.insert(entry.path.clone(), old.clone()) }
+        }
+        files.push(move entry)
     }
     let Scan { folders, skipped, notes, truncated, .. } = move s
     files.sort_by({ (a: FileEntry, b: FileEntry) -> Ordering => std.text.cmp(a.path, b.path) })
     folders.sort()
-    Inventory { schemaVersion: SCHEMA_VERSION, engineVersion: ENGINE_VERSION, files, folders, skipped, notes, truncated }
+    let inventory = Inventory { schemaVersion: SCHEMA_VERSION, engineVersion: ENGINE_VERSION, files, folders, skipped, notes, truncated }
+    ScanResult { inventory, parsed }
 }

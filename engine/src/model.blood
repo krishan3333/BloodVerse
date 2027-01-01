@@ -1,0 +1,114 @@
+namespace bloodverse
+
+/// A file's place in a folder tree or an import list, as an index into `Model.graph.nodes`.
+pub struct Folder { pub path: str, pub name: str, pub files: Vec<u64>, pub folders: Vec<u64>, pub total: u64 }
+
+/// A graph with the lookups the window needs. `folders[0]` is the root.
+pub struct Model {
+    pub graph: Graph,
+    pub folders: Vec<Folder>,
+    by_path: Map<str, u64>,
+    folder_at: Map<str, u64>,
+    /// For each node: edges that start and end there.
+    pub out_edges: Vec<Vec<u64>>,
+    pub in_edges: Vec<Vec<u64>>,
+    /// For each node: imports that lead to no scanned file, and problems found in it.
+    pub loose: Vec<Vec<u64>>,
+    pub problems: Vec<Vec<u64>>,
+}
+
+/// A file that reaches another through imports, `depth` steps away.
+@derive(Copy)
+pub struct Reach { pub node: u64, pub depth: u64, pub via: u64 }
+
+fn path_of_id(id: str) -> str { id[(id.find(":") ?? return id.clone()) + 1..id.len()].clone() }
+
+fn count_files(mut folders: Vec<Folder>, at: u64) -> u64 {
+    let total = folders[at].files.len()
+    let inner = folders[at].folders.clone()
+    for f in inner { total += count_files(mut folders, f) }
+    folders[at].total = total
+    total
+}
+
+pub fn Model.from_graph(move graph: Graph) -> Model {
+    let n = graph.nodes.len()
+    let empty: Vec<u64> = []
+    let m = Model {
+        graph, folders: [], by_path: Map.new(), folder_at: Map.new(), out_edges: Vec.filled(n, empty.clone()),
+        in_edges: Vec.filled(n, empty.clone()), loose: Vec.filled(n, empty.clone()), problems: Vec.filled(n, empty.clone()),
+    }
+    m.folders.push(Folder { path: "", name: "", files: [], folders: [], total: 0 })
+    m.folder_at.insert("", 0)
+    for i in 0..n {
+        if m.graph.nodes[i].kind == "folder" {
+            m.folder_at.insert(m.graph.nodes[i].path.clone(), m.folders.len())
+            m.folders.push(Folder { path: m.graph.nodes[i].path.clone(), name: m.graph.nodes[i].name.clone(), files: [], folders: [], total: 0 })
+        } else { m.by_path.insert(m.graph.nodes[i].path.clone(), i) }
+    }
+    // Nodes are sorted by kind and path, so these lists come out sorted too.
+    for i in 1..m.folders.len() {
+        let up = m.folder_at.lookup(parent_of(m.folders[i].path)) ?? 0
+        m.folders[up].folders.push(i)
+    }
+    for i in 0..n {
+        if m.graph.nodes[i].kind != "file" { continue }
+        let up = m.folder_at.lookup(parent_of(m.graph.nodes[i].path)) ?? 0
+        m.folders[up].files.push(i)
+    }
+    for e in 0..m.graph.edges.len() {
+        let .Some(a) = m.by_path.lookup(path_of_id(m.graph.edges[e].source)) else { continue }
+        let .Some(b) = m.by_path.lookup(path_of_id(m.graph.edges[e].target)) else { continue }
+        m.out_edges[a].push(e)
+        m.in_edges[b].push(e)
+    }
+    for i in 0..m.graph.looseImports.len() {
+        if m.by_path.lookup(path_of_id(m.graph.looseImports[i].source)) is .Some(a) { m.loose[a].push(i) }
+    }
+    for i in 0..m.graph.diagnostics.len() {
+        if m.by_path.lookup(m.graph.diagnostics[i].path) is .Some(a) { m.problems[a].push(i) }
+    }
+    let _ = count_files(mut m.folders, 0)
+    m
+}
+
+pub fn Model.find(m: Model, path: str) -> Option<u64> { m.by_path.lookup(path) }
+pub fn Model.source_of(m: Model, edge: u64) -> u64 { m.by_path.lookup(path_of_id(m.graph.edges[edge].source)) ?? 0 }
+pub fn Model.target_of(m: Model, edge: u64) -> u64 { m.by_path.lookup(path_of_id(m.graph.edges[edge].target)) ?? 0 }
+
+/// Files that reach `start` through imports, nearest first. Cycles end, and no file repeats.
+pub fn Model.reach(m: Model, start: u64) -> Vec<Reach> {
+    let seen: Vec<bool> = Vec.filled(m.graph.nodes.len(), false)
+    seen[start] = true
+    let out: Vec<Reach> = []
+    let frontier: Vec<u64> = [start]
+    let depth: u64 = 0
+    while !frontier.is_empty() {
+        depth += 1
+        let next: Vec<u64> = []
+        for at in frontier {
+            for e in m.in_edges[at] {
+                let who = m.source_of(e)
+                if seen[who] { continue }
+                seen[who] = true
+                next.push(who)
+                out.push(Reach { node: who, depth, via: at })
+            }
+        }
+        next.sort()
+        frontier = move next
+    }
+    out.sort_by({ (a: Reach, b: Reach) -> Ordering =>
+        let first = a.depth.cmp(b.depth)
+        if first != .Equal { first } else { a.node.cmp(b.node) }
+    })
+    out
+}
+
+/// The same answer as `reach`, in the form that is exported.
+pub fn Model.impact(m: Model, start: u64) -> Impact {
+    let items = [ImpactItem { id: m.graph.nodes[r.node].id.clone(), depth: r.depth, via: m.graph.nodes[r.via].id.clone() } for r in m.reach(start)]
+    let direct: u64 = 0
+    for i in items { if i.depth == 1 { direct += 1 } }
+    Impact { schemaVersion: SCHEMA_VERSION, revision: m.graph.revision, nodeId: m.graph.nodes[start].id.clone(), direct, transitive: items.len() - direct, items }
+}

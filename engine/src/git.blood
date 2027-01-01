@@ -1,0 +1,156 @@
+namespace bloodverse
+
+/// Git's answer for one folder. `state` is `ok`, `none` (not a repository) or `unavailable`.
+pub struct GitReport { pub state: str, pub reason: str, pub entries: Vec<GitFact> }
+
+priv struct GitFailed { message: str }
+
+const GIT_TIMEOUT_NS: u64 = 20_000_000_000
+const GIT_MAX_OUTPUT: u64 = 67_108_864
+
+fn is_windows() -> bool { std.path.host_flavor() == .Windows }
+
+fn lower_slashes(path: str) -> str { std.text.ascii_lower_str(path.replace("\\", "/")) }
+
+/// Whether `path` is `root` or lies under it. Windows compares without letter case.
+pub fn is_inside(root: str, path: str) -> bool {
+    let (a, b) = if is_windows() { (lower_slashes(root), lower_slashes(path)) } else { (root.clone(), path.clone()) }
+    while a.ends_with("/") && a.len() > 1 { a = a[0..a.len() - 1].clone() }
+    b == a || b.starts_with(if a.ends_with("/") { a.clone() } else { "$a/" })
+}
+
+/// The full path of a program on PATH. Folders inside `root` are skipped, and so are relative
+/// ones, so a scanned repository can never supply the program.
+pub fn find_program(name: str, root: str, path_list: str) -> Option<str> needs { std.sys.Fs } {
+    let (sep, file) = if is_windows() { (";", "$name.exe") } else { (":", name.clone()) }
+    for entry in path_list.split(sep) {
+        let dir = entry.replace("\"", "")
+        if dir.is_empty() || !std.path.is_abs_in(std.path.host_flavor(), dir) || is_inside(root, dir) { continue }
+        let full = std.path.join(dir, file)
+        let real = try { if std.sys.Fs.exists(full)? { std.sys.Fs.resolve(full)? } else { continue } } catch { std.sys.IoError { .. } => continue }
+        if !is_inside(root, real) { return .Some(full) }
+    }
+    .None
+}
+
+/// Git and the environment to start it with. Both are looked up once, because background tasks may
+/// not read the environment.
+pub struct GitTool { exe: Option<str>, env: Vec<(str, str)> }
+
+pub fn find_git(root: str) -> GitTool needs { std.sys.Fs, std.sys.Env } {
+    // Windows lists entries such as `=C:` that cannot be passed on.
+    let env = [(v.0.clone(), v.1.clone()) for v in std.sys.Env.vars() if !v.0.is_empty() && !v.0.starts_with("=")]
+    GitTool { exe: find_program("git", root, std.sys.Env.var("PATH") ?? ""), env }
+}
+
+/// `base` with `changes` applied and the variables that could point Git elsewhere left out.
+fn child_env(base: Vec<(str, str)>, changes: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in base {
+        let drop = is_one_of(v.0, ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"])
+        for c in changes { if std.text.ascii_lower_str(c.0) == std.text.ascii_lower_str(v.0) { drop = true } }
+        if !drop { out.push("${v.0}=${v.1}") }
+    }
+    for c in changes { out.push("${c.0}=${c.1}") }
+    out
+}
+
+/// Runs Git with everything a repository's own config could start switched off: its file monitor,
+/// its hooks and, through `extra`, its filters. Optional index writes are off too.
+fn run_git(exe: str, base: Vec<(str, str)>, root: str, args: Vec<str>, extra: Vec<(str, str)>) -> Vec<u8> needs { std.sys.Process } fails { GitFailed } {
+    let config: Vec<(str, str)> = [("core.fsmonitor", "false"), ("core.hooksPath", "/dev/null"), ("core.untrackedCache", "false")]
+    for e in extra { config.push((e.0.clone(), e.1.clone())) }
+    let changes: Vec<(str, str)> = [
+        ("GIT_OPTIONAL_LOCKS", "0"), ("GIT_TERMINAL_PROMPT", "0"), ("LC_ALL", "C"), ("GIT_CONFIG_COUNT", std.text.show(config.len())),
+    ]
+    for i in 0..config.len() {
+        changes.push(("GIT_CONFIG_KEY_$i", config[i].0.clone()))
+        changes.push(("GIT_CONFIG_VALUE_$i", config[i].1.clone()))
+    }
+    let cmd = std.sys.Command {
+        program: exe.clone(), args: args.clone(), cwd: root.clone(), timeout_ns: GIT_TIMEOUT_NS, stdout: .Capture, stderr: .Capture,
+        env: .Some(child_env(base, changes)),
+    }
+    let out = try { std.sys.run_bytes(cmd, GIT_MAX_OUTPUT)? } catch {
+        std.sys.IoError { kind, .. } => fail GitFailed { message: if kind == .TimedOut { "Git took too long." } else { "Git could not be started." } },
+    }
+    if out.timed_out { fail GitFailed { message: "Git took too long." } }
+    if out.truncated { fail GitFailed { message: "Git reported more changes than can be shown." } }
+    if out.status != (.Code { code: 0 }) { fail GitFailed { message: std.text.from_utf8_lossy(out.stderr).trim().clone() } }
+    let std.sys.BytesOutput { stdout, .. } = move out
+    stdout
+}
+
+/// The rest of `line` after its first `n` spaces.
+fn after_spaces(line: str, n: u64) -> str {
+    let at: u64 = 0
+    for _i in 0..n { at = (line.find_from(" ", at) ?? return "") + 1 }
+    line[at..line.len()].clone()
+}
+
+/// Reads `git status --porcelain=v2 -z`. Paths are relative to the repository, so `prefix`, the
+/// scanned folder inside it, is cut off.
+pub fn parse_status(output: str, prefix: str) -> Vec<GitFact> {
+    let out: Vec<GitFact> = []
+    let fields = output.split("\0")
+    let i: u64 = 0
+    while i < fields.len() {
+        let line = fields[i].clone()
+        i += 1
+        if line.len() < 3 { continue }
+        let found: Vec<(str, str)> = []
+        let (x, y) = if line.len() > 3 { (line.byte(2), line.byte(3)) } else { (0u8, 0u8) }
+        if line.starts_with("? ") { found.push((after_spaces(line, 1), "untracked")) }
+        else if line.starts_with("u ") { found.push((after_spaces(line, 10), "conflicted")) }
+        else if line.starts_with("1 ") {
+            found.push((after_spaces(line, 8), if x == 'D' || y == 'D' { "deleted" } else if x == 'A' { "added" } else { "modified" }))
+        } else if line.starts_with("2 ") {
+            found.push((after_spaces(line, 9), if y == 'D' { "deleted" } else { "renamed" }))
+            if i < fields.len() {
+                if x == 'R' { found.push((fields[i].clone(), "deleted")) }
+                i += 1
+            }
+        }
+        for f in found {
+            if f.0.starts_with(prefix) && f.0.len() > prefix.len() { out.push(GitFact { path: f.0[prefix.len()..f.0.len()].clone(), status: f.1.clone() }) }
+        }
+    }
+    out
+}
+
+/// Settings that turn off every filter the repository's own config defines.
+fn filters_off(listed: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let fields = listed.split("\0")
+    let i: u64 = 0
+    while i + 1 < fields.len() {
+        let (scope, key) = (fields[i].clone(), fields[i + 1].clone())
+        i += 2
+        if (scope != "local" && scope != "worktree") || !key.starts_with("filter.") { continue }
+        let dot = std.text.rfind(key, ".") ?? 0
+        if dot <= 7 { continue }
+        let name = key[7..dot].clone()
+        for part in ["clean", "smudge", "process"] { out.push(("filter.$name.$part", "")) }
+        out.push(("filter.$name.required", "false"))
+    }
+    out
+}
+
+fn ask_git(exe: str, base: Vec<(str, str)>, root: str) -> Vec<GitFact> needs { std.sys.Process } fails { GitFailed } {
+    let prefix = std.text.from_utf8_lossy(run_git(exe, base, root, ["rev-parse", "--show-prefix"], [])?).trim().clone()
+    let listed = std.text.from_utf8_lossy(run_git(exe, base, root, ["config", "--list", "--show-scope", "--name-only", "-z"], [])?)
+    let out = run_git(exe, base, root, [
+        "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=all", "--", ".", ":(exclude,glob)**/node_modules/**",
+    ], filters_off(listed))?
+    parse_status(std.text.from_utf8_lossy(out), prefix)
+}
+
+/// Read-only Git status of `root`.
+pub fn git_status(tool: GitTool, root: str) -> GitReport needs { std.sys.Process } {
+    let .Some(program) = tool.exe.clone() else { return GitReport { state: "unavailable", reason: "Git was not found on PATH.", entries: [] } }
+    try { GitReport { state: "ok", reason: "", entries: ask_git(program, tool.env, root)? } } catch {
+        GitFailed { message } => if std.text.ascii_lower_str(message).contains("not a git repository") {
+            GitReport { state: "none", reason: "This folder is not in a Git repository.", entries: [] }
+        } else { GitReport { state: "unavailable", reason: message.clone(), entries: [] } },
+    }
+}

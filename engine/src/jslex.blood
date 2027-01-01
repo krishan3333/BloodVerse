@@ -1,0 +1,335 @@
+namespace bloodverse
+
+// A lexer for JavaScript and TypeScript, with JSX. It knows strings, templates, comments, regular
+// expressions and JSX text, so that words inside them are never taken for code.
+
+@derive(Copy, Eq, Show)
+pub enum TokKind {
+    Name
+    Number
+    Text
+    /// A template with no `${}`; its value is known like a string's.
+    Template
+    Regex
+    Punct
+    Open
+    Close
+}
+
+/// `mark` is the bracket byte for `Open`/`Close` (a back quote for a template with values, `J` for
+/// JSX) and the first byte of a `Punct`. `line` and `end_line` are 1-based.
+@derive(Copy)
+pub struct Tok { kind: TokKind, mark: u8, start: u64, end: u64, line: u64, end_line: u64, mate: u64 = 0 }
+
+pub struct Problem { line: u64, message: str }
+pub struct Lexed { toks: Vec<Tok>, problems: Vec<Problem> }
+
+@derive(Copy, Eq)
+priv enum Mode { Code, Template, Tag { closing: bool }, Children }
+
+@derive(Copy)
+priv struct Frame { mode: Mode, depth: u64 = 0 }
+
+priv struct Lex {
+    at: u64 = 0,
+    line: u64 = 1,
+    jsx: bool,
+    toks: Vec<Tok> = [],
+    opens: Vec<u64> = [],
+    frames: Vec<Frame> = [],
+    problems: Vec<Problem> = [],
+}
+
+fn is_name_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$' || b == '#' || b == '\\' || b >= 128
+}
+fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+fn is_name_part(b: u8) -> bool { is_name_start(b) || is_digit(b) }
+
+fn byte_at(s: [u8], i: u64) -> u8 { if i < s.len() { s[i] } else { 0 } }
+
+fn same(s: [u8], t: Tok, word: str) -> bool {
+    if t.end - t.start != word.len() { return false }
+    for i in 0..word.len() {
+        if s[t.start + i] != word.byte(i) { return false }
+    }
+    true
+}
+
+fn is_word(s: [u8], t: Tok, word: str) -> bool { t.kind == .Name && same(s, t, word) }
+
+fn is_any_word(s: [u8], t: Tok, words: [str]) -> bool {
+    if t.kind != .Name { return false }
+    for w in words { if same(s, t, w) { return true } }
+    false
+}
+
+fn add(mut x: Lex, kind: TokKind, mark: u8, start: u64, line: u64) {
+    let ix = x.toks.len()
+    let mate = ix
+    if kind == .Open { x.opens.push(ix) }
+    if kind == .Close {
+        let want = opener_of(mark)
+        // A wrong closer closes the nearest bracket of its own kind, if there is one.
+        let found = x.opens.len()
+        while found > 0 && x.toks[x.opens[found - 1]].mark != want { found -= 1 }
+        if found == 0 {
+            x.problems.push(Problem { line, message: "Unexpected '${shown(mark)}'" })
+        } else {
+            if found < x.opens.len() {
+                let lost = x.toks[x.opens[x.opens.len() - 1]]
+                x.problems.push(Problem { line: lost.line, message: "'${shown(lost.mark)}' is not closed" })
+            }
+            mate = x.opens[found - 1]
+            for i in found..x.opens.len() { x.toks[x.opens[i]].mate = ix }
+            x.toks[mate].mate = ix
+            x.opens.truncate(found - 1)
+        }
+    }
+    x.toks.push(Tok { kind, mark, start, end: x.at, line, end_line: x.line, mate })
+}
+
+fn opener_of(close: u8) -> u8 {
+    if close == ')' { '(' } else if close == ']' { '[' } else if close == '}' { '{' } else { close }
+}
+
+fn shown(mark: u8) -> str {
+    if mark == '(' { "(" } else if mark == ')' { ")" } else if mark == '[' { "[" } else if mark == ']' { "]" }
+    else if mark == '{' { "{" } else if mark == '}' { "}" } else if mark == '`' { "`" } else { "JSX element" }
+}
+
+/// Words that a value follows.
+const VALUE_FOLLOWS: [str; 16] = ["return", "typeof", "case", "default", "in", "of", "delete", "void", "throw", "new", "else", "do", "await", "yield", "instanceof", "extends"]
+
+/// Whether the next token starts a value, so `/` begins a regular expression and `<` an element.
+fn wants_value(s: [u8], x: Lex) -> bool {
+    if x.toks.is_empty() { return true }
+    let p = x.toks[x.toks.len() - 1]
+    match p.kind {
+        .Number | .Text | .Template | .Regex => false
+        // `if (a) /b/.test(c)`: a value can follow the brackets of a statement.
+        .Close => p.mark == ')' && p.mate > 0 && p.mate < x.toks.len() && is_any_word(s, x.toks[p.mate - 1], ["if", "while", "for", "with"])
+        .Open => true
+        .Punct => {
+            // `value!` asserts that a value is present, so what follows it is an operator.
+            if p.mark == '!' && p.end == p.start + 1 && x.toks.len() > 1 {
+                let q = x.toks[x.toks.len() - 2]
+                let value = q.kind == .Close || q.kind == .Text || (q.kind == .Name && !is_any_word(s, q, VALUE_FOLLOWS))
+                if value && q.end == p.start { return false }
+            }
+            !(p.end - p.start == 2 && (p.mark == '+' || p.mark == '-') && s[p.start + 1] == p.mark)
+        }
+        .Name => is_any_word(s, p, VALUE_FOLLOWS)
+    }
+}
+
+fn skip_line(s: [u8], mut x: Lex) {
+    while x.at < s.len() && s[x.at] != '\n' { x.at += 1 }
+}
+
+fn lex_quoted(s: [u8], mut x: Lex, in_tag: bool) {
+    let quote = s[x.at]
+    let start = x.at
+    let line = x.line
+    x.at += 1
+    while x.at < s.len() && s[x.at] != quote {
+        if s[x.at] == '\n' {
+            if !in_tag { break }
+            x.line += 1
+        } else if s[x.at] == '\\' && !in_tag && x.at + 1 < s.len() {
+            x.at += 1
+            if s[x.at] == '\r' && byte_at(s, x.at + 1) == '\n' { x.at += 1 }
+            if s[x.at] == '\n' { x.line += 1 }
+        }
+        x.at += 1
+    }
+    if x.at < s.len() && s[x.at] == quote { x.at += 1 } else {
+        x.problems.push(Problem { line, message: "Unterminated string" })
+    }
+    add(mut x, .Text, quote, start, line)
+}
+
+/// Reads template text from `x.at` to its end or to the next `${`.
+fn lex_template(s: [u8], mut x: Lex, start: u64, line: u64, first: bool) {
+    while x.at < s.len() {
+        let b = s[x.at]
+        if b == '\\' {
+            x.at += 1
+            if x.at < s.len() && s[x.at] == '\n' { x.line += 1 }
+            x.at = std.num.min(x.at + 1, s.len())
+        } else if b == '`' {
+            x.at += 1
+            if first { add(mut x, .Template, '`', start, line) } else {
+                add(mut x, .Close, '`', x.at - 1, x.line)
+                let _ = x.frames.pop() ?? Frame { mode: .Code }
+            }
+            return
+        } else if b == '$' && byte_at(s, x.at + 1) == '{' {
+            if first {
+                add(mut x, .Open, '`', start, line)
+                x.frames.push(Frame { mode: .Template })
+            }
+            x.at += 1
+            open_code(mut x)
+            return
+        } else {
+            if b == '\n' { x.line += 1 }
+            x.at += 1
+        }
+    }
+    x.problems.push(Problem { line, message: "Unterminated template" })
+    if !first { let _ = x.frames.pop() ?? Frame { mode: .Code } }
+}
+
+/// Enters the code after a `{` that belongs to a template or to JSX.
+fn open_code(mut x: Lex) {
+    let at = x.at
+    x.at += 1
+    add(mut x, .Open, '{', at, x.line)
+    x.frames.push(Frame { mode: .Code })
+}
+
+fn lex_regex(s: [u8], mut x: Lex) {
+    let start = x.at
+    let in_class = false
+    x.at += 1
+    while x.at < s.len() && s[x.at] != '\n' {
+        let b = s[x.at]
+        if b == '\\' && byte_at(s, x.at + 1) != '\n' { x.at += 1 } else if b == '[' { in_class = true } else if b == ']' { in_class = false }
+        else if b == '/' && !in_class { break }
+        x.at += 1
+    }
+    x.at = std.num.min(x.at + 1, s.len())
+    while x.at < s.len() && is_name_part(s[x.at]) { x.at += 1 }
+    add(mut x, .Regex, '/', start, x.line)
+}
+
+/// Whether the `<` at `x.at` starts JSX and not a comparison, a cast or type parameters.
+fn starts_jsx(s: [u8], x: Lex) -> bool {
+    if !x.jsx || !wants_value(s, x) { return false }
+    let i = x.at + 1
+    if byte_at(s, i) == '>' { return true }
+    if !is_name_start(byte_at(s, i)) { return false }
+    while i < s.len() && is_name_part(s[i]) { i += 1 }
+    while i < s.len() && (s[i] == ' ' || s[i] == '\n' || s[i] == '\r' || s[i] == '\t') { i += 1 }
+    // `<T,>() => x` and `<T extends U>() => x` are generic arrow functions.
+    if byte_at(s, i) == ',' || byte_at(s, i) == '=' { return false }
+    !(i + 8 <= s.len() && std.bytes.eq(s[i..i + 8], "extends "))
+}
+
+fn lex_tag(s: [u8], mut x: Lex, closing: bool) {
+    let b = s[x.at]
+    if b == '\n' { x.line += 1; x.at += 1 } else if b == '"' || b == '\'' { lex_quoted(s, mut x, true) }
+    else if b == '{' { open_code(mut x) }
+    else if b == '/' && byte_at(s, x.at + 1) == '>' {
+        x.at += 2
+        let _ = x.frames.pop() ?? Frame { mode: .Code }
+        end_element(mut x)
+    } else if b == '>' {
+        x.at += 1
+        let _ = x.frames.pop() ?? Frame { mode: .Code }
+        if closing {
+            let _ = x.frames.pop() ?? Frame { mode: .Code }
+            end_element(mut x)
+        } else { x.frames.push(Frame { mode: .Children }) }
+    } else if b == '/' && (byte_at(s, x.at + 1) == '/' || byte_at(s, x.at + 1) == '*') { skip_comment(s, mut x) }
+    else { x.at += 1 }
+}
+
+/// Closes the JSX bracket once its outermost element has ended.
+fn end_element(mut x: Lex) {
+    let inside = !x.frames.is_empty() && x.frames[x.frames.len() - 1].mode == .Children
+    if !inside { add(mut x, .Close, 'J', x.at, x.line) }
+}
+
+fn lex_children(s: [u8], mut x: Lex) {
+    let b = s[x.at]
+    if b == '{' { open_code(mut x) } else if b == '<' {
+        let closing = byte_at(s, x.at + 1) == '/'
+        x.at += if closing { 2 } else { 1 }
+        x.frames.push(Frame { mode: .Tag { closing } })
+    } else {
+        if b == '\n' { x.line += 1 }
+        x.at += 1
+    }
+}
+
+fn skip_comment(s: [u8], mut x: Lex) {
+    if byte_at(s, x.at + 1) == '/' { skip_line(s, mut x); return }
+    let line = x.line
+    x.at += 2
+    while x.at + 1 < s.len() && !(s[x.at] == '*' && s[x.at + 1] == '/') {
+        if s[x.at] == '\n' { x.line += 1 }
+        x.at += 1
+    }
+    if x.at + 1 >= s.len() { x.problems.push(Problem { line, message: "Unterminated comment" }) }
+    x.at = std.num.min(x.at + 2, s.len())
+}
+
+fn lex_code(s: [u8], mut x: Lex) {
+    let b = s[x.at]
+    let start = x.at
+    if b == '\n' { x.line += 1; x.at += 1; return }
+    if b <= ' ' { x.at += 1; return }
+    if b == '/' && (byte_at(s, start + 1) == '/' || byte_at(s, start + 1) == '*') { skip_comment(s, mut x); return }
+    if b == '"' || b == '\'' { lex_quoted(s, mut x, false); return }
+    if b == '`' { x.at += 1; lex_template(s, mut x, start, x.line, true); return }
+    if b == '/' && wants_value(s, x) { lex_regex(s, mut x); return }
+    if is_digit(b) || (b == '.' && is_digit(byte_at(s, start + 1))) {
+        while x.at < s.len() && (is_name_part(s[x.at]) || s[x.at] == '.') { x.at += 1 }
+        add(mut x, .Number, b, start, x.line)
+        return
+    }
+    if is_name_start(b) {
+        while x.at < s.len() && is_name_part(s[x.at]) { x.at += 1 }
+        add(mut x, .Name, b, start, x.line)
+        return
+    }
+    if b == '(' || b == '[' || b == '{' {
+        x.at += 1
+        if b == '{' { let last = x.frames.len() - 1; x.frames[last].depth += 1 }
+        add(mut x, .Open, b, start, x.line)
+        return
+    }
+    if b == ')' || b == ']' { x.at += 1; add(mut x, .Close, b, start, x.line); return }
+    if b == '}' {
+        x.at += 1
+        add(mut x, .Close, b, start, x.line)
+        let last = x.frames.len() - 1
+        if x.frames[last].depth > 0 { x.frames[last].depth -= 1 } else if last > 0 { let _ = x.frames.pop() ?? Frame { mode: .Code } }
+        return
+    }
+    if b == '<' && starts_jsx(s, x) {
+        add(mut x, .Open, 'J', start, x.line)
+        x.at += 1
+        x.frames.push(Frame { mode: .Tag { closing: false } })
+        return
+    }
+    x.at += 1
+    let n = byte_at(s, x.at)
+    if (b == '=' && n == '>') || (b == '?' && n == '.') || ((b == '+' || b == '-' || b == '&' || b == '|' || b == '?') && n == b) { x.at += 1 }
+    add(mut x, .Punct, b, start, x.line)
+}
+
+pub fn lex_js(s: [u8], jsx: bool) -> Lexed {
+    let x = Lex { jsx }
+    x.frames.push(Frame { mode: .Code })
+    if s.len() >= 3 && s[0] == 239 && s[1] == 187 && s[2] == 191 { x.at = 3 }
+    if byte_at(s, x.at) == '#' && byte_at(s, x.at + 1) == '!' { skip_line(s, mut x) }
+    while x.at < s.len() {
+        match x.frames[x.frames.len() - 1].mode {
+            .Code => lex_code(s, mut x)
+            .Template => lex_template(s, mut x, x.at, x.line, false)
+            .Tag { closing } => lex_tag(s, mut x, closing)
+            .Children => lex_children(s, mut x)
+        }
+    }
+    if !x.opens.is_empty() {
+        let end = x.toks.len()
+        let lost = x.toks[x.opens[x.opens.len() - 1]]
+        x.problems.push(Problem { line: lost.line, message: "'${shown(lost.mark)}' is not closed" })
+        for i in x.opens { x.toks[i].mate = end }
+    }
+    let Lex { toks, problems, .. } = move x
+    Lexed { toks, problems }
+}

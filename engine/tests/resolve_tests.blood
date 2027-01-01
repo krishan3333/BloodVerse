@@ -1,0 +1,90 @@
+namespace bloodverse
+
+fn write_all(files: [(str, str)]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in files {
+        std.sys.Fs.make_dir_all("/r/${parent_of(f.0)}")?
+        std.sys.write_text("/r/${f.0}", f.1)?
+    }
+}
+
+fn target_text(t: Target) -> str {
+    match t { .File { path } => path.clone(), .External => "external", .Unresolved => "unresolved" }
+}
+
+fn resolver_of(files: [(str, str)]) -> Resolver needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    write_all(files)?
+    load_resolver("/r", scan("/r", Limits {}, false)?)
+}
+
+fn answers(r: Resolver, from: str, specs: [str]) -> str {
+    std.text.join([target_text(r.resolve(from, s)) for s in specs], " ")
+}
+
+test "joining paths stays inside the root" {
+    assert join_inside("a/b", "../c") == Option.Some("a/c")
+    assert join_inside("", "./x/./y//z") == Option.Some("x/y/z")
+    assert join_inside("a", "../../etc").is_none()
+}
+
+test "relative, index, extension and asset imports" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let r = resolver_of([
+            ("src/a.ts", ""), ("src/b.tsx", ""), ("src/lib/index.ts", ""), ("src/d.json", "{}"), ("src/i.svg", ""), ("top.ts", ""),
+            ("src/m.mts", ""), ("src/both.ts", ""), ("src/both/index.ts", ""), ("src/pkg/package.json", "{\"main\":\"./lib/start.js\"}"), ("src/pkg/lib/start.js", ""),
+        ])?
+        std.test.assert_eq("found", answers(r, "src/a.ts", ["./b", "./b.js", "./lib", "./d.json", "./i.svg?url", "../top", "./none", "../../escape", "./m.mjs", "./both", "./pkg", "./lib/", "/abs"]),
+            "src/b.tsx src/b.tsx src/lib/index.ts src/d.json src/i.svg top.ts unresolved unresolved src/m.mts src/both.ts src/pkg/lib/start.js src/lib/index.ts unresolved")
+    }
+}
+
+test "the nearest config, extends and referenced projects" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let r = resolver_of([
+            ("tsconfig.json", "{\"files\":[],\"references\":[{\"path\":\"./tsconfig.app.json\"}]}"), ("tsconfig.app.json", "{\"extends\":\"./base.json\"}"),
+            ("base.json", "{ // c\n\"compilerOptions\":{\"paths\":{\"@/*\":[\"./src/*\",],\"*\":[\"./types/*\"]}}, /* d */ }"), ("src/a.ts", ""), ("src/u.ts", ""),
+            ("pkg/tsconfig.json", "{\"compilerOptions\":{\"paths\":{\"~/*\":[\"./lib/*\"]}}}"), ("pkg/lib/z.ts", ""), ("pkg/m.ts", ""),
+        ])?
+        assert answers(r, "src/a.ts", ["@/u", "@/gone", "react", "node:fs"]) == "src/u.ts unresolved external external"
+        assert answers(r, "pkg/m.ts", ["~/z", "@/u"]) == "pkg/lib/z.ts external"
+    }
+}
+
+test "baseUrl, exact and longest patterns, and package imports" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let r = resolver_of([
+            ("jsconfig.json", "{\"compilerOptions\":{\"baseUrl\":\"app\",\"paths\":{\"x/*\":[\"one/*\"],\"x/deep/*\":[\"two/*\"],\"only\":[\"two/only\"]}}}"),
+            ("app/one/a.js", ""), ("app/two/a.js", ""), ("app/two/only.js", ""), ("app/plain.js", ""), ("main.js", ""),
+            ("package.json", "{\"name\":\"me\",\"exports\":{\".\":\"./main.js\",\"./x/*\":\"./app/two/*.js\"},\"imports\":{\"#util/*\":{\"node\":\"./no/*.js\",\"default\":\"./app/one/*.js\"},\"#gone\":\"./gone.js\"}}"),
+        ])?
+        assert answers(r, "main.js", ["x/a", "x/deep/a", "only", "plain", "#util/a", "#gone", "#other", "me", "me/x/a", "me/no", "men"]) == "app/one/a.js app/two/a.js app/two/only.js app/plain.js app/one/a.js unresolved unresolved main.js app/two/a.js external external"
+    }
+}
+
+test "broken, circular and escaping configs are survived" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let r = resolver_of([
+            ("tsconfig.json", "{\"extends\":\"../../../etc/x.json\",\"compilerOptions\":{\"paths\":{\"@/*\":[\"../../*\"]}}}"), ("a.ts", ""), ("b.ts", ""),
+            ("loop/tsconfig.json", "{\"extends\":\"./tsconfig.json\"}"), ("loop/c.ts", ""), ("bad/tsconfig.json", "{ nope"), ("bad/d.ts", ""), ("bad/e.ts", ""),
+        ])?
+        assert answers(r, "a.ts", ["./b", "@/etc/passwd"]) == "b.ts unresolved"
+        assert answers(r, "loop/c.ts", ["../b", "react"]) == "b.ts external"
+        assert answers(r, "bad/d.ts", ["./e"]) == "bad/e.ts"
+    }
+}
+
+test "Blood outlines list top-level declarations with their lines" {
+    let src = r#"namespace a.b
+/// A doc with "quotes" and fn words
+@derive(Copy)
+pub struct S { x: u64 = 1 }
+priv fn S.go(s: S) -> str needs { std.sys.Fs } {
+    let c = '{'
+    "text ${f("}")} {"
+}
+pub enum E { A, B }
+const N: u64 = 3
+test "a name" { assert 1 == 1 }
+"#
+    std.test.assert_eq("outline", std.text.join(["${s.kind} ${s.name} ${s.startLine ?? 0}-${s.endLine ?? 0}" for s in outline_blood(src)], "\n"),
+        "struct S 4-4\nfunction S.go 5-8\nenum E 9-9\nconst N 10-10\ntest a name 11-11")
+}

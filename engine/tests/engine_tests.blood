@@ -137,8 +137,9 @@ fn request(names: Vec<str>, move facts: Vec<FileFacts>) -> GraphRequest {
     }
 }
 
-fn impact_of(g: Graph, id: str) -> Impact fails { EngineError, std.json.Bad } {
-    impact(ImpactRequest { nodeId: id.clone(), graph: std.json.decode<GraphRef>(std.json.encode(g))? })?
+fn impact_of(g: Graph, path: str) -> Impact {
+    let m = Model.from_graph(g.clone())
+    m.impact(m.find(path) ?? 0)
 }
 
 test "graph links, deduplicates and reports git status" {
@@ -176,7 +177,7 @@ test "bad requests are refused" {
         request(["a.ts"], [imports("a.ts", []), imports("a.ts", [])]),
     ]
     for c in cases {
-        let refused = try { let _ = build_graph(c)?; false } catch { EngineError.BadInput { .. } => true, EngineError.Usage { .. } | EngineError.UnknownNode { .. } => false }
+        let refused = try { let _ = build_graph(c)?; false } catch { EngineError.BadInput { .. } => true }
         assert refused
     }
 }
@@ -186,16 +187,16 @@ test "impact walks a cycle once and keeps depth" {
     let g = build_graph(request(["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"], [
         imports("a.ts", ["b.ts"]), imports("b.ts", ["c.ts"]), imports("c.ts", ["a.ts"]), imports("d.ts", ["a.ts"]),
     ]))?
-    let r = impact_of(g, "file:a.ts")?
+    let r = impact_of(g, "a.ts")
     std.test.assert_eq("order", std.text.join(["${i.id}@${i.depth}" for i in r.items], " "), "file:c.ts@1 file:d.ts@1 file:b.ts@2")
     assert r.direct == 2 && r.transitive == 1
-    assert impact_of(g, "file:e.ts")?.items.is_empty()
+    assert impact_of(g, "e.ts").items.is_empty()
 }
 
-test "impact refuses an unknown node" {
-    let g = build_graph(request(["a.ts"], []))?
-    let refused = try { let _ = impact_of(g, "file:zz.ts")?; false } catch { EngineError.UnknownNode { .. } => true, _ => ? }
-    assert refused
+test "a model knows its files and refuses unknown ones" {
+    let m = Model.from_graph(build_graph(request(["a.ts"], []))?)
+    assert m.find("a.ts") == Option.Some(0u64)
+    assert m.find("zz.ts").is_none() && m.find("").is_none()
 }
 
 test "output does not depend on input order" {

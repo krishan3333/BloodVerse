@@ -1,0 +1,102 @@
+namespace bloodverse
+
+/// Files that differ between two scans.
+pub struct Changes { pub added: Vec<str>, pub changed: Vec<str>, pub removed: Vec<str> }
+
+/// One open folder, with what earlier scans learned about it.
+pub struct Session {
+    pub root: str,
+    pub name: str,
+    limits: Limits,
+    git: GitTool,
+    known: Map<str, Cached>,
+    prints: Map<str, str>,
+    last: str,
+    revision: u64,
+}
+
+/// A finished scan. `graph` is `.None` when nothing changed since the one before.
+pub struct Update { pub graph: Option<Graph>, pub changes: Changes, pub git_reason: str, pub milliseconds: u64 }
+
+const BLOOD_REASON: str = "Top-level declarations only. BloodVerse does not read imports from Blood files."
+
+pub fn open_session(root: str, limits: Limits) -> Session needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let full = std.sys.Fs.resolve(root)?
+    if std.sys.Fs.lstat(full)?.kind != .Dir { fail std.sys.IoError { kind: .NotDir, path: root.clone() } }
+    let name = name_of(full.replace("\\", "/"))
+    Session {
+        git: find_git(full), name: if name.is_empty() { full.clone() } else { name }, root: full, limits,
+        known: Map.new(), prints: Map.new(), last: "", revision: 0,
+    }
+}
+
+fn compare_prints(before: Map<str, str>, files: Vec<FileEntry>) -> Changes {
+    let out = Changes { added: [], changed: [], removed: [] }
+    let now: Set<str> = Set.new()
+    for f in files {
+        now.insert(f.path.clone())
+        if before.get_view(f.path) is .Some(old) { if old != f.fingerprint { out.changed.push(f.path.clone()) } } else { out.added.push(f.path.clone()) }
+    }
+    for p in before.keys_view() { if !now.contains(p) { out.removed.push(p.clone()) } }
+    out.removed.sort()
+    out
+}
+
+fn facts_of(r: Resolver, f: FileEntry, known: Map<str, Cached>) -> Option<FileFacts> {
+    let .Some(k) = known.get_view(f.path) else { return .None }
+    let facts = link(r, f.path, k.parsed)
+    if f.language == "blood" { facts.analysis = "outline"; facts.reason = .Some(BLOOD_REASON) }
+    .Some(facts)
+}
+
+/// A short text that changes whenever a scan or Git would give a different graph.
+fn summary(inv: Inventory, git: GitReport) -> str {
+    let h = std.hash.Xxh64.new(0)
+    for f in inv.files { h.update("${f.path}\0${f.fingerprint}\n") }
+    for d in inv.folders { h.update("$d/\n") }
+    for g in git.entries { h.update("${g.path}\0${g.status}\n") }
+    for n in inv.notes { h.update("${n.path}\0${n.reason}\n") }
+    "${git.state} ${inv.truncated} ${std.json.encode(inv.skipped)} ${h.finish()}"
+}
+
+/// Scans the folder again and links its files. Unchanged files keep their earlier analysis.
+pub fn Session.refresh(mut p: Session) -> Update
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, EngineError } {
+    let started = std.sys.Clock.now()
+    let old = std.mem.replace(mut p.known, Map.new())
+    let root = p.root.clone()
+    let tool = p.git.clone()
+    let (found, git) = scope {
+        let status = fork { git_status(tool, root) }
+        let found = try scan_files(root, p.limits, is_windows(), move old)
+        (found, std.tasks.Task.join_ok(move status))
+    }
+    let ScanResult { inventory, parsed } = (move found)?
+    p.known = move parsed
+    let now = summary(inventory, git)
+    let changes = compare_prints(p.prints, inventory.files)
+    if now == p.last {
+        return Update { graph: .None, changes, git_reason: git.reason.clone(), milliseconds: elapsed_ms(started) }
+    }
+    let resolver = load_resolver(p.root, inventory)
+    let facts: Vec<FileFacts> = []
+    for f in inventory.files {
+        if move facts_of(resolver, f, p.known) is .Some(found) { facts.push(move found) }
+    }
+    let first = p.revision == 0
+    p.revision += 1
+    p.prints = Map.new()
+    for f in inventory.files { p.prints.insert(f.path.clone(), f.fingerprint.clone()) }
+    p.last = now
+    let reason = git.reason.clone()
+    let GitReport { state, entries, .. } = move git
+    let graph = build_graph(GraphRequest {
+        schemaVersion: SCHEMA_VERSION, revision: p.revision, projectName: p.name.clone(), gitState: state, inventory, facts, git: entries,
+    })?
+    Update {
+        graph: .Some(move graph), changes: if first { Changes { added: [], changed: [], removed: [] } } else { move changes },
+        git_reason: reason, milliseconds: elapsed_ms(started),
+    }
+}
+
+fn elapsed_ms(started: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - started) / 1_000_000 }

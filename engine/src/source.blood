@@ -1,0 +1,50 @@
+namespace bloodverse
+
+pub const PREVIEW_BYTES: u64 = 262144
+
+/// The start of an indexed file, or the reason it is not shown.
+pub struct Preview { pub path: str, pub lines: Vec<str>, pub reason: str, pub shown: u64, pub total: u64 }
+
+/// Checks a path of the scan right before it is read. Every folder on the way is looked at again,
+/// so a folder that was swapped for a link since the scan is refused.
+fn require_inside(root: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !is_safe_path(path) || is_hidden_path(path) { fail std.sys.IoError { kind: .Denied, path: path.clone() } }
+    let folder = parent_of(path)
+    while !folder.is_empty() {
+        if std.sys.Fs.lstat(std.path.join(root, folder))?.kind != .Dir { fail std.sys.IoError { kind: .Denied, path: path.clone() } }
+        folder = parent_of(folder)
+    }
+}
+
+/// A whole file of the scan, or a failure when it is longer than `limit`.
+pub fn read_inside(root: str, path: str, limit: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    require_inside(root, path)?
+    std.sys.Fs.read_regular_bounded_nofollow(std.path.join(root, path), limit)?
+}
+
+fn read_start(root: str, path: str, limit: u64) -> (std.bytes.Bytes, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    require_inside(root, path)?
+    let fd = std.sys.Fs.open(std.path.join(root, path), .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd)?
+    if st.kind != .File { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+    let data = std.bytes.Bytes.new()
+    while data.len() < limit {
+        if std.sys.Fs.read_at(fd, data.len(), limit - data.len(), mut data)? == 0 { break }
+    }
+    (data, std.num.max(st.len, data.len()))
+}
+
+/// The start of a file of the scan, as lines, with at most `PREVIEW_BYTES` bytes read.
+pub fn read_preview(root: str, path: str) -> Preview needs { std.sys.Fs } {
+    let empty = Preview { path: path.clone(), lines: [], reason: "Not shown: the file could not be read.", shown: 0, total: 0 }
+    let (data, total) = try { read_start(root, path, PREVIEW_BYTES)? } catch { std.sys.IoError { .. } => return empty }
+    if looks_binary(data) { return Preview { reason: "This is a binary file.", total, ..empty } }
+    let text = std.text.from_utf8_lossy(data.view_of())
+    let lines: Vec<str> = []
+    for l in text.lines() {
+        let plain = if l.ends_with("\r") { l[0..l.len() - 1].clone() } else { l.clone() }
+        lines.push(if plain.contains("\t") { plain.replace("\t", "    ") } else { plain })
+    }
+    Preview { lines, reason: "", shown: data.len(), total, ..empty }
+}

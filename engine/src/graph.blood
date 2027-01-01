@@ -1,7 +1,7 @@
 namespace bloodverse
 
 @derive(std.Eq, std.Show)
-pub enum EngineError { Usage { message: str }, BadInput { message: str }, UnknownNode { id: str } }
+pub enum EngineError { BadInput { message: str } }
 
 fn file_id(path: str) -> str { "file:$path" }
 

@@ -9,3 +9,4 @@ fixtures/large-generated/
 fixtures/unsafe-paths/tmp/
 .env
 .env.*
+BLOODVERSE_PLAN.md

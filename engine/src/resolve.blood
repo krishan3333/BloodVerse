@@ -1,0 +1,330 @@
+namespace bloodverse
+
+// Matches import text to scanned files, following the "bundler" rules of TypeScript. Only files in
+// the scan are considered, so an import can never point outside it.
+
+/// The parts of a tsconfig or jsconfig that decide where imports lead.
+priv struct Config { paths: Vec<(str, Vec<str>)>, paths_base: str, has_paths: bool, base_url: Option<str>, references: Vec<str> }
+
+priv struct Mapping { pattern: str, target: str }
+priv struct PackageInfo { name: str, entries: Vec<str>, imports: Vec<Mapping>, exports: Vec<Mapping> }
+
+pub struct Resolver {
+    files: Set<str>,
+    /// For each folder that has a config: the options to try, nearest first.
+    configs: Map<str, Vec<Config>>,
+    packages: Map<str, PackageInfo>,
+}
+
+@derive(Eq, Show)
+pub enum Target { File { path: str }, External, Unresolved }
+
+const MAX_EXTENDS: u64 = 16
+
+fn empty_config() -> Config { Config { paths: [], paths_base: "", has_paths: false, base_url: .None, references: [] } }
+
+/// Joins two root-relative paths and removes `.` and `..`. `.None` when it leaves the root.
+pub fn join_inside(folder: str, rel: str) -> Option<str> {
+    let parts: Vec<str> = []
+    for piece in [folder.clone(), rel.clone()] {
+        for p in piece.split("/") {
+            if p.is_empty() || p == "." { continue }
+            if p == ".." {
+                if parts.is_empty() { return .None }
+                parts.truncate(parts.len() - 1)
+            } else { parts.push(p.clone()) }
+        }
+    }
+    .Some(std.text.join(parts, "/"))
+}
+
+/// Removes comments and trailing commas, which config files may contain.
+fn plain_json(data: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(data.len())
+    let i: u64 = if data.len() >= 3 && data[0] == 239 { 3 } else { 0 }
+    let comma: Option<u64> = .None
+    while i < data.len() {
+        let b = data[i]
+        if b == '"' {
+            comma = .None
+            let start = i
+            i += 1
+            while i < data.len() && data[i] != '"' { i += if data[i] == '\\' { 2 } else { 1 } }
+            i = std.num.min(i + 1, data.len())
+            out.push_bytes(data[start..i])
+            continue
+        }
+        if b == '/' && byte_at(data, i + 1) == '/' {
+            while i < data.len() && data[i] != '\n' { i += 1 }
+            continue
+        }
+        if b == '/' && byte_at(data, i + 1) == '*' {
+            i += 2
+            while i < data.len() && !(data[i] == '*' && byte_at(data, i + 1) == '/') { i += 1 }
+            i += 2
+            continue
+        }
+        if (b == '}' || b == ']') && comma is .Some(at) { let cut = out.slice_mut(at, at + 1); cut[0] = ' ' }
+        if b == ',' { comma = .Some(out.len()) } else if b > ' ' { comma = .None }
+        out.push_byte(b)
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn read_json(root: str, path: str, files: Set<str>) -> Option<std.json.Value> needs { std.sys.Fs } {
+    if !files.contains(path) { return .None }
+    let data = try { read_inside(root, path, 1048576)? } catch { std.sys.IoError { .. } => return .None }
+    try { .Some(std.json.Value.parse(plain_json(data.view_of()))?) } catch { std.json.Bad { .. } => .None }
+}
+
+fn text_list(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.as_str() is .Some(one) { out.push(one.clone()); return out }
+    for i in 0..v.len() {
+        if v.at_view(i) is .Some(x) { if x.as_str() is .Some(t) { out.push(t.clone()) } }
+    }
+    out
+}
+
+fn keys_of(v: std.json.Value) -> Vec<str> {
+    match v {
+        .Object { keys, .. } => [std.buf.get(keys, i).clone() for i in 0..std.buf.len(keys)]
+        _ => []
+    }
+}
+
+fn with_json(path: str) -> str { if path.ends_with(".json") { path.clone() } else { "$path.json" } }
+
+fn load_config(root: str, path: str, files: Set<str>, depth: u64) -> Option<Config> needs { std.sys.Fs } {
+    let .Some(json) = read_json(root, path, files) else { return .None }
+    let folder = parent_of(path)
+    let c = empty_config()
+    if json.get_view("extends") is .Some(bases) && depth < MAX_EXTENDS {
+        for base in text_list(bases) {
+            // Configs from installed packages are not in the scan.
+            if !base.starts_with(".") { continue }
+            let .Some(at) = join_inside(folder, base) else { continue }
+            let full = if files.contains(at) { at.clone() } else { with_json(at) }
+            if load_config(root, full, files, depth + 1) is .Some(b) {
+                if b.has_paths { c.paths = b.paths.clone(); c.paths_base = b.paths_base.clone(); c.has_paths = true }
+                if b.base_url.is_some() { c.base_url = b.base_url.clone() }
+            }
+        }
+    }
+    if json.get_view("compilerOptions") is .Some(o) {
+        if o.get_view("baseUrl") is .Some(u) { if u.as_str() is .Some(text) { c.base_url = join_inside(folder, text) } }
+        if o.get_view("paths") is .Some(p) {
+            c.has_paths = true
+            c.paths_base = folder.clone()
+            c.paths = []
+            for key in keys_of(p) { if p.get_view(key) is .Some(list) { c.paths.push((key.clone(), text_list(list))) } }
+        }
+    }
+    if json.get_view("references") is .Some(list) {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(r) { if r.get_view("path") is .Some(p) { if p.as_str() is .Some(text) {
+                if join_inside(folder, text) is .Some(at) { c.references.push(if at.ends_with(".json") { at.clone() } else if at.is_empty() { "tsconfig.json" } else { "$at/tsconfig.json" }) }
+            } } }
+        }
+    }
+    .Some(c)
+}
+
+/// The first path in a `package.json` target, which may choose between conditions.
+fn first_target(v: std.json.Value) -> Option<str> {
+    if v.as_str() is .Some(t) { return .Some(t.clone()) }
+    if v.is_array() {
+        for i in 0..v.len() { if v.at_view(i) is .Some(x) { if first_target(x) is .Some(t) { return .Some(t.clone()) } } }
+        return .None
+    }
+    for key in keys_of(v) {
+        if key != "types" && key != "import" && key != "default" { continue }
+        if v.get_view(key) is .Some(x) { if first_target(x) is .Some(t) { return .Some(t.clone()) } }
+    }
+    .None
+}
+
+fn load_package(json: std.json.Value) -> PackageInfo {
+    let entries: Vec<str> = []
+    for key in ["types", "typings", "main"] {
+        if json.get_view(key) is .Some(v) { if v.as_str() is .Some(t) { entries.push(t.clone()) } }
+    }
+    let name = ""
+    if json.get_view("name") is .Some(v) { if v.as_str() is .Some(t) { name = t.clone() } }
+    let exports = mappings(json, "exports")
+    if exports.is_empty() {
+        // `"exports": "./x.js"` and `{ "import": "./x.js" }` are short for the package itself.
+        if json.get_view("exports") is .Some(v) { if first_target(v) is .Some(t) { exports.push(Mapping { pattern: ".", target: t.clone() }) } }
+    }
+    PackageInfo { name, entries, imports: mappings(json, "imports"), exports }
+}
+
+/// The entries of a `package.json` map whose keys are paths, with the file each one leads to.
+fn mappings(json: std.json.Value, field: str) -> Vec<Mapping> {
+    let out: Vec<Mapping> = []
+    let .Some(m) = json.get_view(field) else { return out }
+    for key in keys_of(m) {
+        if !key.starts_with("#") && !key.starts_with(".") { continue }
+        if m.get_view(key) is .Some(v) { if first_target(v) is .Some(target) { out.push(Mapping { pattern: key.clone(), target: target.clone() }) } }
+    }
+    out
+}
+
+fn resolve_in_package(r: Resolver, home: str, list: Vec<Mapping>, text: str) -> Option<str> {
+    let .Some(hit) = best_match([m.pattern.clone() for m in list], text) else { return .None }
+    let .Some(at) = join_inside(home, fill_star(list[hit.0].target, hit.1)) else { return .None }
+    try_path(r, at)
+}
+
+pub fn is_js_config(name: str) -> bool { name == "tsconfig.json" || name == "jsconfig.json" }
+
+/// Reads every config in the scan. `root` is the folder on disk that `inv` describes.
+pub fn load_resolver(root: str, inv: Inventory) -> Resolver needs { std.sys.Fs } {
+    let files: Set<str> = Set.new()
+    for f in inv.files { files.insert(f.path.clone()) }
+    let configs: Map<str, Vec<Config>> = Map.new()
+    let packages: Map<str, PackageInfo> = Map.new()
+    for f in inv.files {
+        if f.name == "package.json" {
+            if read_json(root, f.path, files) is .Some(json) { packages.insert(f.parent.clone(), load_package(json)) }
+        }
+        // A folder's tsconfig wins over its jsconfig.
+        if !is_js_config(f.name) || (f.name == "jsconfig.json" && files.contains(child_path(f.parent, "tsconfig.json"))) { continue }
+        let found: Vec<Config> = []
+        if load_config(root, f.path, files, 0) is .Some(main) {
+            let linked = main.references.clone()
+            found.push(main.clone())
+            for r in linked { if load_config(root, r, files, 0) is .Some(c) { found.push(c.clone()) } }
+        }
+        configs.insert(f.parent.clone(), found)
+    }
+    Resolver { files, configs, packages }
+}
+
+fn strip_suffix(path: str, suffix: str) -> Option<str> {
+    if path.len() > suffix.len() && path.ends_with(suffix) { .Some(path[0..path.len() - suffix.len()].clone()) } else { .None }
+}
+
+/// `path` as a file: with a TypeScript extension in place of its JavaScript one, as it is, or with
+/// an extension added.
+fn try_file(r: Resolver, path: str) -> Option<str> {
+    for swap in [(".js", [".ts", ".tsx", ".d.ts"]), (".jsx", [".tsx", ".ts", ".d.ts"]), (".mjs", [".mts", ".d.mts", ".d.mts"]), (".cjs", [".cts", ".d.cts", ".d.cts"])] {
+        if strip_suffix(path, swap.0) is .Some(stem) {
+            for e in swap.1 { if r.files.contains("$stem$e") { return .Some("$stem$e") } }
+        }
+    }
+    for e in [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".json"] {
+        if path.ends_with(e) && r.files.contains(path) { return .Some(path.clone()) }
+    }
+    for e in [".ts", ".tsx", ".d.ts", ".js", ".jsx"] { if r.files.contains("$path$e") { return .Some("$path$e") } }
+    .None
+}
+
+/// `path` as a file, then as a folder with an entry in its package.json or an index file.
+fn try_path(r: Resolver, path: str) -> Option<str> {
+    if !path.is_empty() { if try_file(r, path) is .Some(hit) { return .Some(hit.clone()) } }
+    if r.packages.get_view(path) is .Some(p) {
+        for e in p.entries {
+            let .Some(at) = join_inside(path, e.clone()) else { continue }
+            if try_file(r, at) is .Some(hit) { return .Some(hit.clone()) }
+            if try_file(r, child_path(at, "index")) is .Some(hit) { return .Some(hit.clone()) }
+        }
+    }
+    try_file(r, child_path(path, "index"))
+}
+
+/// The text a one-star pattern leaves for its star, or `.None` when `text` does not match.
+fn star_match(pattern: str, text: str) -> Option<str> {
+    let star = pattern.find("*") ?? return if pattern == text { Option.Some("") } else { .None }
+    let head = pattern[0..star]
+    let tail = pattern[star + 1..pattern.len()]
+    if text.len() < head.len() + tail.len() || !text.starts_with(head) || !text.ends_with(tail) { return .None }
+    .Some(text[head.len()..text.len() - tail.len()].clone())
+}
+
+/// The best pattern for `text`: an exact one, else the longest text before a star.
+fn best_match(patterns: Vec<str>, text: str) -> Option<(u64, str)> {
+    let best: Option<(u64, str)> = .None
+    let length: u64 = 0
+    for i in 0..patterns.len() {
+        if patterns[i] == text { return .Some((i, "")) }
+        if star_match(patterns[i], text) is .Some(rest) {
+            let head = (patterns[i].find("*") ?? 0) + 1
+            if head > length { length = head; best = .Some((i, rest.clone())) }
+        }
+    }
+    best
+}
+
+fn fill_star(target: str, rest: str) -> str { if target.contains("*") { target.replace("*", rest) } else { target.clone() } }
+
+fn nearest<V>(m: Map<str, V>, folder: str) -> Option<str> {
+    let at = folder.clone()
+    loop {
+        if m.contains(at) { return .Some(at) }
+        if at.is_empty() { return .None }
+        at = parent_of(at)
+    }
+}
+
+fn without_query(text: str) -> str {
+    let end = std.num.min(text.find("?") ?? text.len(), text.find("#") ?? text.len())
+    text[0..end].clone()
+}
+
+fn resolve_mapped(r: Resolver, c: Config, text: str) -> Option<str> {
+    if best_match([p.0.clone() for p in c.paths], text) is .Some(hit) {
+        let base = c.base_url.clone() ?? c.paths_base
+        for target in c.paths[hit.0].1 {
+            let .Some(at) = join_inside(base, fill_star(target, hit.1)) else { continue }
+            if try_path(r, at) is .Some(found) { return .Some(found.clone()) }
+        }
+    }
+    if c.base_url is .Some(base) { if join_inside(base, text) is .Some(at) { return try_path(r, at) } }
+    .None
+}
+
+/// Where the import `text` in the file `from` leads.
+pub fn Resolver.resolve(r: Resolver, from: str, text: str) -> Target {
+    let folder = parent_of(from)
+    if text.starts_with("./") || text.starts_with("../") || text == "." || text == ".." {
+        if join_inside(folder, text) is .Some(at) { if try_path(r, at) is .Some(hit) { return .File { path: hit.clone() } } }
+        // Bundlers import styles and images by exact path.
+        if join_inside(folder, without_query(text)) is .Some(at) { if r.files.contains(at) { return .File { path: at.clone() } } }
+        return .Unresolved
+    }
+    if text.starts_with("/") || text.is_empty() { return .Unresolved }
+    if nearest(r.packages, folder) is .Some(home) { if r.packages.get_view(home) is .Some(p) {
+        // `#name` is answered by the nearest package.json only. A package can also import itself by name.
+        if text.starts_with("#") { if resolve_in_package(r, home, p.imports, text) is .Some(hit) { return .File { path: hit.clone() } } }
+        if !p.name.is_empty() && (text == p.name || text.starts_with("${p.name}/")) {
+            if resolve_in_package(r, home, p.exports, ".${text[p.name.len()..text.len()]}") is .Some(hit) { return .File { path: hit.clone() } }
+        }
+    } }
+    let aliased = text.starts_with("#")
+    if nearest(r.configs, folder) is .Some(home) { if r.configs.get_view(home) is .Some(list) {
+        for c in list {
+            if resolve_mapped(r, c, text) is .Some(hit) { return .File { path: hit.clone() } }
+            for p in c.paths { if p.0 != "*" && star_match(p.0, text).is_some() { aliased = true } }
+        }
+    } }
+    if aliased { .Unresolved } else { .External }
+}
+
+/// The facts of one file, with its imports matched to other files.
+pub fn link(r: Resolver, path: str, p: Parsed) -> FileFacts {
+    let imports: Vec<ImportFact> = []
+    for i in p.imports {
+        let fact = ImportFact { specifier: i.specifier.clone(), line: i.line, form: i.form.clone(), outcome: "nonliteral" }
+        if i.literal {
+            match r.resolve(path, i.specifier) {
+                .File { path: target } => { fact.outcome = "resolved"; fact.target = .Some(target.clone()) }
+                .External => { fact.outcome = "external" }
+                .Unresolved => { fact.outcome = "unresolved" }
+            }
+        }
+        imports.push(fact)
+    }
+    FileFacts { path: path.clone(), analysis: "outline-imports", symbols: p.symbols.clone(), imports, diagnostics: p.diagnostics.clone() }
+}

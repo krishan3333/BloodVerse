@@ -1,0 +1,214 @@
+namespace bloodverse
+
+fn outline_text(path: str, source: str) -> str {
+    let p = parse_module(path, source)
+    std.text.join(["${s.kind} ${s.name} ${s.startLine ?? 0}-${s.endLine ?? 0}" for s in p.symbols], "\n")
+}
+
+fn import_text(path: str, source: str) -> str {
+    let p = parse_module(path, source)
+    std.text.join(["${i.line} ${i.form} ${i.specifier}" for i in p.imports], "\n")
+}
+
+fn same_text(got: str, want: str) -> bool {
+    if got != want { let _ = dbg(got.clone()) }
+    got == want
+}
+
+fn problem_text(path: str, source: str) -> str {
+    let p = parse_module(path, source)
+    std.text.join(["${d.line ?? 0} ${d.message}" for d in p.diagnostics], "\n")
+}
+
+test "outline of functions, classes and methods with 1-based ranges" {
+    let src = r#"// ü 😀
+export default function () {}
+const arrow = () => {
+  return <b/>;
+};
+class A {
+  #x = () => 1;
+  get v() { return 1; }
+  run() {}
+}
+namespace N { export function inner() {} }
+interface I {} type T = 1; enum E {}
+"#
+    assert same_text(outline_text("a.tsx", src), r#"function default 2-2
+function arrow 3-5
+class A 6-10
+method A.#x 7-7
+method A.v 8-8
+method A.run 9-9
+function N.inner 11-11
+interface I 12-12
+type T 12-12
+enum E 12-12"#)
+    assert same_text(problem_text("a.tsx", src), "")
+}
+
+test "outline of TypeScript forms" {
+    let src = r#"export abstract class Box<T extends { id: string }> extends Base<{ a: 1 }> implements I {
+  private static readonly size: number = 4;
+  constructor(private name: string) { super(); }
+  static async *items<K>(x: K): AsyncGenerator<{ k: K }> { yield { k: x }; }
+  abstract area(): { w: number }
+  handler = async (e: Event): Promise<void> => {
+    e.preventDefault();
+  }
+  @dec({ a: 1 }) get [Symbol.iterator]() { return 1 }
+}
+export function over(a: string): string
+export function over(a: any): { ok: boolean } {
+  return { ok: !!a }
+}
+export const a = 1, b = function () {}, c = class {}
+export type Many =
+  | { kind: 'x' }
+  | { kind: 'y' }
+export const enum Level { Low, High }
+declare module 'vue' { interface Extra { x: 1 } }
+const plain = call(() => {
+  function hidden() {}
+})
+if (a) { function alsoHidden() {} }
+async function last<T,>(x: T) { return x }
+@Injectable({ in: 'root' }) export class Service {}
+"#
+    assert same_text(outline_text("a.ts", src), r#"class Box 1-10
+method Box.constructor 3-3
+method Box.items 4-4
+method Box.area 5-5
+method Box.handler 6-8
+method Box.[Symbol.iterator] 9-9
+function over 11-11
+function over 12-14
+function b 15-15
+class c 15-15
+type Many 16-18
+enum Level 19-19
+interface vue.Extra 20-20
+function last 25-25
+class Service 26-26"#)
+    let generic = r#"export type Deep<T extends A> = Box<
+  { [k in keyof T]: B<T, k> },
+  C
+>
+const make: (a?: P) => Q<R, S<T>> = (...args) => {
+  return 1
+}
+export function part<T>(
+  a: T
+): Box<T, {
+  b: 1
+}>;
+const called = build<A, B>(1), less = a < b, g = (x: M<A, B>): { [k in A]: k } => {
+  return x
+}
+interface I extends J<{ a: 1 }, K> {
+  b: 1
+}
+"#
+    assert same_text(outline_text("a.ts", generic), "type Deep 1-4\nfunction make 5-7\nfunction part 8-12\nfunction g 13-15\ninterface I 16-18")
+    assert same_text(problem_text("a.ts", src), "")
+}
+
+test "every static import form, and computed ones marked" {
+    let src = r#"import a from 'a';
+export * from 'b';
+import c = require('c');
+function f() { return import('d'); }
+require('e');
+require(name);
+type T = import('g').X;
+// import 'no';
+const s = "import 'no2'";
+obj.require('no3');
+import type { U } from "h"; import v, { type W as X } from 'i';
+import * as ns from 'j';
+export { y as z } from `no4`;
+export { y as z } from 'k';
+import.meta.url;
+const o = { import: 1, require: 2 };
+import(`./pages/${p}`);
+/* import 'no5' */ await import(`./plain`);
+import json from './x.json' with { type: 'json' };
+require.resolve('no6');
+function require(x) {}
+"#
+    assert same_text(import_text("a.ts", src), r#"1 import a
+2 reexport b
+3 require c
+4 dynamic d
+5 require e
+6 require <expression>
+7 import g
+11 import h
+11 import i
+12 import j
+14 reexport k
+17 dynamic <expression>
+18 dynamic ./plain
+19 import ./x.json"#)
+}
+
+test "words inside text, regular expressions and JSX are not code" {
+    let src = r#"const r = /['"`]\/[/'](/g, q = a / b / c;
+const t = `import 'x' ${ nested(`deep ${ require('in-template') }`) } it's`;
+const el = (
+  <div title="it's" onClick={() => require('in-attr')}>
+    Don't import 'text' {list.map((x) => <Item key={x} {...x} />)} <></>
+    {/* can't */}
+  </div>
+);
+const g = <T,>(x: T) => x;
+const less = a < b && c > d;
+require('after');
+function after() {}
+"#
+    assert same_text(import_text("a.tsx", src), "2 require in-template\n4 require in-attr\n11 require after")
+    assert same_text(outline_text("a.tsx", src), "function g 9-9\nfunction after 12-12")
+    assert same_text(problem_text("a.tsx", src), "")
+}
+
+test "a slash after a value divides, and after a condition starts a pattern" {
+    let code = r#"const a = `${b! / c!} (${d}/${e})`
+if (a) /[{]/.test(a)
+const t = x! / 2 + !/[(]/.test(a)
+function last() {}
+"#
+    assert problem_text("a.ts", code).is_empty()
+    assert same_text(outline_text("a.ts", code), "function last 4-4")
+}
+
+test "generic arguments that look like an element do not break plain JavaScript" {
+    assert problem_text("a.js", "for(a=0;b<c;a++)d=e>f;function g(){return 1}").is_empty()
+}
+
+test "broken code keeps what can be read and names the line" {
+    let src = "import './x';\nfunction ok() {}\nexport function broken( {\n  return 1;\n"
+    assert import_text("a.ts", src) == "1 import ./x"
+    assert same_text(outline_text("a.ts", src), "function ok 2-2\nfunction broken 3-4")
+    assert same_text(problem_text("a.ts", src), "3 '{' is not closed")
+    assert same_text(problem_text("a.ts", "const a = 'x\nconst b = (1];\n"), "1 Unterminated string\n2 Unexpected ']'\n2 '(' is not closed")
+    assert same_text(problem_text("a.ts", "`abc"), "1 Unterminated template")
+    assert same_text(problem_text("a.ts", "/* abc"), "1 Unterminated comment")
+}
+
+test "deep nesting does not exhaust the stack" {
+    let src = "x = "
+    for _i in 0..20000u64 { src.push("[") }
+    src.push("1")
+    for _i in 0..20000u64 { src.push("]") }
+    src.push(";\nrequire('z');")
+    assert import_text("a.js", src) == "2 require z"
+}
+
+test "any bytes are survived" (seed: u64, mut t: std.Tape) {
+    let parts = ["class A {", "}", "(", ")", "`", "$${", "'", "\"", "/", "<", ">", "<a>", "</a>", "import", "from", " ", "\n", "=>", "=", "function", "x", "export", ":", ";", "[", "]", ",", "@", "?", "type", "namespace", "const", "ü", "\\", "*", "//", "/*", "{"]
+    let src = ""
+    for _i in 0..60u64 { src.push(parts[t.pick(parts.len())]) }
+    let _ = parse_module("a.tsx", src)
+    let _ = parse_module("a.ts", src)
+    assert seed < 1000000
+}

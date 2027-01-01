@@ -1,0 +1,78 @@
+namespace bloodverse
+
+fn model_of(names: Vec<str>) -> Model fails { EngineError } {
+    let folders: Set<str> = Set.new()
+    for n in names {
+        let at = parent_of(n)
+        while !at.is_empty() { folders.insert(at.clone()); at = parent_of(at) }
+    }
+    let list = [f.clone() for f in folders.items_view()]
+    list.sort()
+    let req = request(names, [])
+    req.inventory.folders = list
+    Model.from_graph(build_graph(req)?)
+}
+
+fn overlaps(a: Building, b: Building) -> bool {
+    let room = (a.width + b.width) / 2.0 - 0.001
+    (a.x - b.x).abs() < room && (a.z - b.z).abs() < room
+}
+
+fn many(folders: u64, files: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in 0..folders { for f in 0..files { out.push("d$d/s${f % 3}/f$f.ts") } }
+    out
+}
+
+fn same_city(a: City, b: City) -> bool {
+    if a.buildings.len() != b.buildings.len() { return false }
+    for i in 0..a.buildings.len() {
+        let (p, q) = (a.buildings[i], b.buildings[i])
+        if p.what != q.what || p.x != q.x || p.z != q.z || p.height != q.height { return false }
+    }
+    true
+}
+
+test "buildings never overlap and stay in their district" {
+    let m = model_of(["a.ts", "b/c.ts", "b/d/e.ts", "b/d/f.ts", "b/d/g.ts", "h/i.ts", "j/k/l/m.ts", "j/n.ts", "z.ts"])?
+    let c = layout_city(m, BUDGET)
+    assert c.shown_files == 9 && c.buildings.len() == 9 && c.districts.len() == 7
+    for i in 0..c.buildings.len() {
+        for j in 0..i { assert !overlaps(c.buildings[i], c.buildings[j]) }
+        let .File { node } = c.buildings[i].what else { assert false; continue }
+        for d in c.districts {
+            if m.folders[d.folder].path != parent_of(m.graph.nodes[node].path) { continue }
+            assert (c.buildings[i].x - d.x).abs() < d.width / 2.0 && (c.buildings[i].z - d.z).abs() < d.length / 2.0
+        }
+    }
+}
+
+test "the same graph gives the same city" {
+    assert same_city(layout_city(model_of(many(5, 9))?, BUDGET), layout_city(model_of(many(5, 9))?, BUDGET))
+}
+
+test "a large project becomes clusters within the budget, and every file has a building" {
+    let m = model_of(many(40, 60))?
+    let c = layout_city(m, 300)
+    assert c.buildings.len() <= 300 && c.shown_files < 2400
+    let files: u64 = 0
+    for b in c.buildings { files += b.files }
+    assert files == 2400
+    for i in 0..c.buildings.len() { for j in 0..i { assert !overlaps(c.buildings[i], c.buildings[j]) } }
+    let at = buildings_by_node(m, c)
+    for n in 0..m.graph.nodes.len() { assert at[n].is_some() == (m.graph.nodes[n].kind == "file") }
+}
+
+test "many files in the root, and an empty project" {
+    let flat: Vec<str> = ["f$i.ts" for i in 0..500u64]
+    let c = layout_city(model_of(flat)?, 100)
+    assert c.buildings.len() == 101 && c.buildings[100].files == 400
+    let none = layout_city(model_of([])?, BUDGET)
+    assert none.buildings.is_empty() && none.districts.len() == 1
+}
+
+test "heights grow with lines and are capped" {
+    assert height_of(.None) == 0.2
+    assert height_of(.Some(10)) < height_of(.Some(100))
+    assert height_of(.Some(5000)) == height_of(.Some(500000))
+}
