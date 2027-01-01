@@ -63,6 +63,7 @@ async function clickBuilding(page: Page, file: string) {
     for (let x = 0.15; x < 0.85; x += 0.02) {
       const at = [canvas.x + canvas.width * x, canvas.y + canvas.height * y] as const;
       await page.mouse.move(...at);
+      await page.waitForTimeout(20); // The tooltip follows on the next frame.
       if ((await tip.allInnerTexts()).some((t) => t.startsWith(`${file}\n`))) {
         await page.mouse.click(...at);
         return;
@@ -78,13 +79,18 @@ test('explore: click a building, follow its importer, search, impact, export', a
   await expect(revision(page)).toHaveText('Revision 1');
   expect(page.url()).not.toContain('token');
   await page.waitForTimeout(500);
-  await clickBuilding(page, 'src/auth.ts');
+  const labels = page.getByTestId('district-labels').locator('span');
+  expect((await labels.allInnerTexts()).sort()).toEqual(['dir with space', 'docs', 'native', 'src', 'tools']);
+  for (const label of await labels.all()) await expect(label).toBeVisible();
+  await clickBuilding(page, 'src/session.ts');
   const panel = details(page);
-  await expect(panel.getByRole('heading', { name: 'src/auth.ts' })).toBeVisible();
-  await expect(panel.getByRole('region', { name: 'Source of src/auth.ts' })).toContainText('export function login(name: string)');
-  await expect(panel).toContainText('3 direct, 0 through other files');
+  await expect(panel.getByRole('heading', { name: 'src/session.ts' })).toBeVisible();
+  await expect(panel.getByRole('region', { name: 'Source of src/session.ts' })).toContainText('export function current(): string');
+  await expect(panel).toContainText('1 direct, 2 through other files');
   await page.screenshot({ path: 'test-results/city-selected.png' });
 
+  await panel.getByRole('button', { name: /^src\/auth\.ts line 1$/ }).click();
+  await expect(panel.getByRole('heading', { name: 'src/auth.ts' })).toBeVisible();
   await panel.getByRole('button', { name: /^src\/main\.ts line 1$/ }).click();
   await expect(panel.getByRole('heading', { name: 'src/main.ts' })).toBeVisible();
   await expect(panel.locator('[data-highlighted]')).toHaveText("1import { login } from './auth';");
@@ -95,7 +101,7 @@ test('explore: click a building, follow its importer, search, impact, export', a
   await page.keyboard.press('Escape');
   await page.keyboard.press('/');
   await page.keyboard.type('broken');
-  await page.getByRole('list', { name: 'Search results' }).getByRole('button', { name: /src\/broken\.ts/ }).click();
+  await page.getByRole('list', { name: 'Search results' }).getByRole('button', { name: /^src\/broken\.ts/ }).click();
   await expect(panel).toContainText('Parse errors');
 
   const saved = page.waitForEvent('download');

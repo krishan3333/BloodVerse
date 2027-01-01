@@ -1,8 +1,8 @@
 import { Html, OrbitControls, QuadraticBezierLine } from '@react-three/drei';
 import { Canvas, type ThreeEvent, useFrame, useThree } from '@react-three/fiber';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { type Building, type City as CityLayout, findBuilding, layoutCity } from './layout.ts';
+import { type Building, type City as CityLayout, type District, findBuilding, layoutCity } from './layout.ts';
 import { useStore } from './store.ts';
 import { ANALYSIS, MARK, type Mark, languageColor, languageLabel, markOf, plural } from './theme.ts';
 
@@ -36,7 +36,7 @@ function Districts({ city }: { city: CityLayout }) {
       const height = (d.depth + 1) * DECK;
       matrix.makeScale(d.width, height, d.length).setPosition(d.x, height / 2, d.z);
       mesh.current!.setMatrixAt(i, matrix);
-      mesh.current!.setColorAt(i, color.set('#22272e').lerp(new THREE.Color('#4a5463'), Math.min(d.depth, 6) / 6));
+      mesh.current!.setColorAt(i, color.set('#39414c').lerp(new THREE.Color('#6b7889'), Math.min(d.depth, 6) / 6));
     });
     mesh.current!.instanceMatrix.needsUpdate = true;
     if (mesh.current!.instanceColor) mesh.current!.instanceColor.needsUpdate = true;
@@ -46,6 +46,23 @@ function Districts({ city }: { city: CityLayout }) {
       <meshLambertMaterial />
     </instancedMesh>
   );
+}
+
+/** Keeps plain page labels over their folders. They sit outside the canvas, so text stays sharp. */
+function LabelPositions({ labels, elements }: { labels: District[]; elements: RefObject<(HTMLElement | null)[]> }) {
+  const point = useMemo(() => new THREE.Vector3(), []);
+  const invalidate = useThree((s) => s.invalidate);
+  useEffect(() => invalidate(), [labels, invalidate]);
+  useFrame(({ camera, size }) => {
+    labels.forEach((d, i) => {
+      const el = elements.current[i];
+      if (!el) return;
+      point.set(d.x, DECK * 2, d.z + d.length / 2).project(camera);
+      el.style.visibility = point.z < 1 ? 'visible' : 'hidden';
+      el.style.transform = `translate(${((point.x + 1) / 2) * size.width}px, ${((1 - point.y) / 2) * size.height}px) translate(-50%, -50%)`;
+    });
+  });
+  return null;
 }
 
 interface Look { color: string; dim: boolean }
@@ -221,6 +238,7 @@ export function City() {
   }, [selected, chosen, index, byId]);
 
   const labels = useMemo(() => city.districts.filter((d) => d.depth === 1).sort((a, b) => b.width * b.length - a.width * a.length).slice(0, MAX_LABELS), [city]);
+  const labelElements = useRef<(HTMLElement | null)[]>([]);
   const hoverNode = hover && byId.get(hover.id);
 
   return (
@@ -241,11 +259,7 @@ export function City() {
           </lineSegments>
         )}
         {arcs.map(([key, arc]) => <Arc key={key} {...arc} />)}
-        {labels.map((d) => (
-          <Html key={d.id} position={[d.x, DECK * 2, d.z + d.length / 2]} center zIndexRange={[5, 0]} style={{ pointerEvents: 'none' }}>
-            <span className="rounded-sm bg-ground/80 px-1 font-mono text-[11px] whitespace-nowrap text-muted">{d.name}</span>
-          </Html>
-        ))}
+        <LabelPositions labels={labels} elements={labelElements} />
         {hoverNode && (
           <Html position={topOf(hoverNode)} zIndexRange={[20, 10]} style={{ pointerEvents: 'none', transform: 'translate(12px, -100%)' }}>
             <div role="tooltip" className="rounded border border-line bg-panel px-2 py-1 whitespace-nowrap shadow-lg">
@@ -260,6 +274,11 @@ export function City() {
         )}
         <CameraRig city={city} target={chosen ? new THREE.Vector3(chosen.x, chosen.height / 2, chosen.z) : null} />
       </Canvas>
+      <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden data-testid="district-labels">
+        {labels.map((d, i) => (
+          <span key={d.id} ref={(el) => { labelElements.current[i] = el; }} className="invisible absolute top-0 left-0 rounded-sm bg-ground/80 px-1 font-mono text-[11px] whitespace-nowrap text-muted">{d.name}</span>
+        ))}
+      </div>
       <div className="absolute top-3 left-3 flex flex-col items-start gap-2">
         {focus && <button className="control" onClick={() => set({ focus: focus.includes('/') ? focus.slice(0, focus.lastIndexOf('/')) : '' })}>Back out of {focus}</button>}
         {city.shownFiles < city.totalFiles && (
