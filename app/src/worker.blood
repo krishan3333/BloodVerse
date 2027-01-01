@@ -16,6 +16,8 @@ pub enum News {
 pub const SETTLE_MS: u64 = 400
 /// How long the worker waits for a change before it looks for a job.
 const LISTEN_MS: u64 = 40
+/// Rounds of listening between two looks at the repository's own files, which are not watched.
+const GIT_ROUNDS: u64 = 20
 
 pub fn watch_rules() -> Vec<str> {
     let out: Vec<str> = ["*.tmp", "*.swp", "*~"]
@@ -23,12 +25,12 @@ pub fn watch_rules() -> Vec<str> {
     out
 }
 
-fn start_watch(root: str) -> Option<watch.Watch> needs { std.sys.Fs, std.os.Libc, std.sys.Clock } {
+fn start_watch(root: str) -> Option<watch.Watch> needs { std.sys.Fs } {
     try {
         let w = watch.Watch.open(watch.Config { ignore: watch_rules(), coalesce_ms: SETTLE_MS, gitignore: true })?
         let fine = w.attach(root).is_some()
         if fine { .Some(move w) } else { watch.Watch.close(move w); .None }
-    } catch { _ => .None }
+    } catch { std.sys.IoError { .. } => .None }
 }
 
 /// Scans once and says what came of it.
@@ -60,19 +62,35 @@ fn do_job(move job: Job, root: str, news: std.sync.Channel<News>) -> Step needs 
     }
 }
 
+/// The next job. A closed channel means that the window is gone.
+fn next_job(jobs: std.sync.Channel<Job>) -> Job { try { jobs.recv()? } catch { std.sync.ChannelClosed => .Stop } }
+
 /// Serves a folder whose changes the system reports.
 fn serve_watched(mut session: bloodverse.Session, mut w: watch.Watch, root: str, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) -> Next
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc } {
     let events: Vec<watch.Event> = []
+    let listening = true
+    let round: u64 = 0
+    let stamp = bloodverse.git_stamp(root)
     let _ = news.send(scan_once(mut session, root.clone()))
     while true {
         let step: Step = .Nothing
-        if move jobs.try_recv() is .Ok(job) { step = do_job(move job, root, news) } else {
+        if !listening {
+            step = do_job(next_job(jobs), root, news)
+        } else if move jobs.try_recv() is .Ok(job) { step = do_job(move job, root, news) } else {
             events.clear()
-            let seen = try { w.next_batch(mut events, LISTEN_MS)? } catch { _ => 0 }
+            let seen = try { w.next_batch(mut events, LISTEN_MS)? } catch {
+                // The folder may have gone away. The window says that updates are by hand from here on.
+                std.sys.IoError { .. } => { listening = false; let _ = news.send(.Watching { on: false }); 1 }
+            }
             let lost: Vec<watch.Overflow> = []
             w.take_overflow(mut lost)
             if seen > 0 || !lost.is_empty() { step = .Scan }
+            round += 1
+            if round % GIT_ROUNDS == 0 {
+                let now = bloodverse.git_stamp(root)
+                if now != stamp { stamp = now; step = .Scan }
+            }
         }
         match move step {
             .Nothing => {}
@@ -87,8 +105,7 @@ fn serve_plain(mut session: bloodverse.Session, root: str, jobs: std.sync.Channe
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let _ = news.send(scan_once(mut session, root.clone()))
     while true {
-        let job = try { jobs.recv()? } catch { _ => Job.Stop }
-        match do_job(move job, root, news) {
+        match do_job(next_job(jobs), root, news) {
             .Nothing => {}
             .Scan => { let _ = news.send(scan_once(mut session, root.clone())) }
             .End { next } => return next
@@ -99,7 +116,7 @@ fn serve_plain(mut session: bloodverse.Session, root: str, jobs: std.sync.Channe
 
 fn serve(root: str, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, env: Vec<(str, str)>) -> Next
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc } {
-    let opened = try { Option.Some(bloodverse.open_session(root, bloodverse.Limits {}, env)?) } catch { _ => .None }
+    let opened = try { Option.Some(bloodverse.open_session(root, bloodverse.Limits {}, env)?) } catch { std.sys.IoError { .. } => .None }
     let .Some(session) = move opened else {
         let _ = news.send(.Failed { root: root.clone(), message: "This folder cannot be opened" })
         return wait_for_folder(jobs)
@@ -119,7 +136,7 @@ fn serve(root: str, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, e
 
 fn wait_for_folder(jobs: std.sync.Channel<Job>) -> Next {
     while true {
-        match try { jobs.recv()? } catch { _ => Job.Stop } {
+        match next_job(jobs) {
             .Stop => return .Stop
             .Open { root } => return .Open { root: root.clone() }
             .Rescan | .Read { .. } => {}

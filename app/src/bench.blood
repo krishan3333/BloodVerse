@@ -1,0 +1,70 @@
+namespace app.bench
+
+// Measures the parts of BloodVerse on a made-up project of a given size.
+
+/// Writes a project of `files` small modules that import each other, unless it is there already.
+fn make_project(root: str, files: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for i in 0..files {
+        let area = std.path.join(root, "area${i % 20}")
+        let folder = std.path.join(area, "part${i / 20 % 10}")
+        if i < 200 { std.sys.Fs.make_dir_all(folder)? }
+        let path = std.path.join(folder, "module$i.ts")
+        if i == 0 && std.sys.Fs.exists(path)? { return }
+        let text = "export function run$i(input: number): number {\n  return input + $i\n}\n"
+        if i > 200 { text = "import { run${i - 200} } from './module${i - 200}'\nimport { run${i / 2} } from '../../area${i / 2 % 20}/part${i / 40 % 10}/module${i / 2}'\n$text" }
+        for k in 0..i % 40 { text.push("// line $k of a comment that makes this file longer\n") }
+        std.sys.Fs.write(path, std.bytes.of_str(text))?
+    }
+}
+
+fn since(t: u64) -> str needs { std.sys.Clock } { "${(std.sys.Clock.now() - t) / 1_000_000} ms" }
+
+fn run(files: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, bloodverse.EngineError } {
+    let root = "fixtures/large-generated/blood-$files"
+    std.sys.Fs.make_dir_all(root)?
+    make_project(root, files)?
+    let s = bloodverse.open_session(root, bloodverse.Limits { max_files: files + 10 }, bloodverse.environment())?
+    let out = "$files files\n"
+    let t = std.sys.Clock.now()
+    let bloodverse.Update { graph, .. } = s.refresh()?
+    out.push("first scan            ${since(t)}\n")
+    let .Some(g) = move graph else { return out }
+    t = std.sys.Clock.now()
+    let _ = s.refresh()?
+    out.push("rescan, no change     ${since(t)}\n")
+    let changed = std.path.join(root, "area0/part0/module0.ts")
+    std.sys.Fs.write(changed, std.bytes.of_str("export function run0(): number {\n  return ${std.sys.Clock.now()}\n}\n"))?
+    t = std.sys.Clock.now()
+    let _ = s.refresh()?
+    out.push("rescan, one change    ${since(t)}\n")
+    t = std.sys.Clock.now()
+    let w = app.make_world(move g, "", 0)
+    out.push("index and layout      ${since(t)}\n")
+    let (edges, buildings) = (w.model.graph.edges.len(), w.city.buildings.len())
+    let busy = w.model.find("area1/part0/module1.ts") ?? 0
+    let window = app.State {}
+    window.show(move w, 0)
+    t = std.sys.Clock.now()
+    app.update(mut window, .Select { node: busy })
+    out.push("select and its impact ${since(t)}, ${window.reach.len()} files reached\n")
+    app.update(mut window, .Clear)
+    t = std.sys.Clock.now()
+    for _ in 0..200u64 { app.update(mut window, .Turn { dx: 3.0, dy: 0.0 }) }
+    out.push("picture for one frame ${(std.sys.Clock.now() - t) / 200_000} us, ${window.mesh.len()} triangles, $buildings buildings, $edges imports")
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try {
+            let args = std.os.args()
+            let out = run(if args.is_empty() { 1000u64 } else { std.num.parse_u64(args[0])? })?
+            std.sys.Stdio.write_out("$out\n")?
+            0
+        } catch {
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("bench: cannot use $path"); 3 },
+            bloodverse.EngineError.BadInput { message } => { std.sys.Stdio.eprintln("bench: $message"); 4 },
+            _ => { std.sys.Stdio.eprintln("usage: bloodverse-bench [FILES]"); 2 },
+        }
+    }
+}

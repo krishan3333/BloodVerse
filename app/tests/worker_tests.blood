@@ -24,7 +24,7 @@ test "the worker scans, notices a change by itself, reads source, and stops" {
             let _ = jobs.send(.Open { root: root.clone() })
             let first = next_scan(news)
             let files: u64 = if first is .Some(f) { f.0.model.graph.stats.files } else { 0 }
-            try { std.sys.Fs.write(std.path.join(root, "b.ts"), std.bytes.of_str("import { a } from './a'\n"))? } catch { _ => {} }
+            try { std.sys.Fs.write(std.path.join(root, "b.ts"), std.bytes.of_str("import { a } from './a'\n"))? } catch { std.sys.IoError { .. } => {} }
             let second = next_scan(news)
             let (edges, changed) = if second is .Some(f) { (f.0.model.graph.stats.edges, f.1) } else { (0u64, 0u64) }
             let _ = jobs.send(.Read { path: "b.ts" })
@@ -42,4 +42,50 @@ test "the worker scans, notices a change by itself, reads source, and stops" {
         std.sync.Channel.release(move jobs)
         std.sync.Channel.release(move news)
     }
+}
+
+fn git_in(root: str, args: Vec<str>) needs { std.sys.Process } {
+    let all: Vec<str> = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+    for a in args { all.push(a.clone()) }
+    let _ = try { std.sys.Process.run_status(std.sys.Command { program: "git", args: all, cwd: root.clone(), stdout: .Capture, stderr: .Capture, timeout_ns: 20_000_000_000 })? } catch { std.sys.IoError { .. } => return }
+}
+
+test "the worker notices edits, renames, deletions and commits" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("bv-follow")?
+        defer t.close()?
+        let root = t.path().clone()
+        for f in ["a.ts", "b.ts"] { std.sys.Fs.write(std.path.join(root, f), std.bytes.of_str("export const x = 1\n"))? }
+        git_in(root, ["init", "-q"])
+        git_in(root, ["add", "-A"])
+        let env = bloodverse.environment()
+        let jobs = std.sync.Channel.new<Job>(0)
+        let news = std.sync.Channel.new<News>(0)
+        let seen: Vec<str> = []
+        scope {
+            let worker = fork { work(jobs, news, env) }
+            let _ = jobs.send(.Open { root: root.clone() })
+            seen.push(describe(next_scan(news)))
+            git_in(root, ["commit", "-qm", "one"])
+            seen.push(describe(next_scan(news)))
+            let _ = try { std.sys.Fs.write(std.path.join(root, "a.ts"), std.bytes.of_str("export const y = 2\n"))?; true } catch { std.sys.IoError { .. } => false }
+            seen.push(describe(next_scan(news)))
+            let _ = try { std.sys.Fs.rename(std.path.join(root, "b.ts"), std.path.join(root, "c.ts"))?; true } catch { std.sys.IoError { .. } => false }
+            seen.push(describe(next_scan(news)))
+            let _ = try { std.sys.Fs.remove(std.path.join(root, "c.ts"))?; true } catch { std.sys.IoError { .. } => false }
+            seen.push(describe(next_scan(news)))
+            let _ = jobs.send(.Stop)
+            std.tasks.Task.join_ok(move worker)
+        }
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move news)
+        assert seen == ["a.ts=added b.ts=added", "a.ts=clean b.ts=clean", "a.ts=modified b.ts=clean", "a.ts=modified c.ts=untracked gone:b.ts", "a.ts=modified gone:b.ts"]
+    }
+}
+
+fn describe(found: Option<(World, u64)>) -> str {
+    let .Some(f) = found else { return "nothing" }
+    let out = [if n.kind == "file" { "${n.path}=${git_of(n)}" } else { "" } for n in f.0.model.graph.nodes]
+    for d in f.0.model.graph.deletedPaths { out.push("gone:$d") }
+    std.text.join(out, " ")
 }

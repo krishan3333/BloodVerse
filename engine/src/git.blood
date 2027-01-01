@@ -159,3 +159,24 @@ pub fn git_status(tool: GitTool, root: str) -> GitReport needs { std.sys.Process
         } else { GitReport { state: "unavailable", reason: message.clone(), entries: [] } },
     }
 }
+
+/// A short text that changes when something is committed, staged or checked out. Empty without a
+/// repository. A `.git` file is not followed: it could name any path, even one on another computer.
+pub fn git_stamp(root: str) -> str needs { std.sys.Fs } {
+    let at = root.clone()
+    while true {
+        let dir = std.path.join(at, ".git")
+        let found = try { std.sys.Fs.lstat(dir)?.kind == .Dir } catch { std.sys.IoError { .. } => false }
+        if found {
+            let out = ""
+            for name in ["index", "HEAD", "logs/HEAD"] {
+                out.push(try { let s = std.sys.Fs.lstat(std.path.join(dir, name))?; "${s.modified} ${s.len};" } catch { std.sys.IoError { .. } => "-;" })
+            }
+            return out
+        }
+        let up = std.path.parent_in(std.path.host_flavor(), at) ?? ""
+        if up.is_empty() || up == at { return "" }
+        at = up
+    }
+    ""
+}

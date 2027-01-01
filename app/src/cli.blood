@@ -3,7 +3,7 @@ namespace app.cli
 @derive(Copy, std.Show)
 enum CliError { Usage, UnknownFile }
 
-const USAGE: str = "usage: bloodverse-cli scan FOLDER [--max-files N] | impact FOLDER FILE | bench FOLDER"
+const USAGE: str = "usage: bloodverse-cli scan FOLDER [--max-files N] | impact FOLDER FILE"
 
 fn limits_from(args: Vec<str>) -> bloodverse.Limits fails { CliError } {
     let limits = bloodverse.Limits {}
@@ -23,8 +23,6 @@ fn first_graph(root: str, limits: bloodverse.Limits) -> bloodverse.Graph
     g
 }
 
-fn ms_since(t: u64) -> str needs { std.sys.Clock } { "${(std.sys.Clock.now() - t) / 1_000_000} ms" }
-
 fn run(args: Vec<str>) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, bloodverse.EngineError, CliError } {
     if args.len() < 2 { fail .Usage }
@@ -34,23 +32,6 @@ fn run(args: Vec<str>) -> str
         let m = bloodverse.Model.from_graph(first_graph(args[1], limits)?)
         let .Some(at) = m.find(args[2]) else { fail .UnknownFile }
         return std.json.encode(m.impact(at))
-    }
-    if args[0] == "bench" {
-        let s = bloodverse.open_session(args[1], limits, bloodverse.environment())?
-        let t = std.sys.Clock.now()
-        let bloodverse.Update { graph, .. } = s.refresh()?
-        let .Some(g) = move graph else { fail .UnknownFile }
-        let out = "first scan ${ms_since(t)}"
-        t = std.sys.Clock.now()
-        let _ = s.refresh()?
-        out.push("\nrescan, nothing changed ${ms_since(t)}")
-        t = std.sys.Clock.now()
-        let m = bloodverse.Model.from_graph(move g)
-        out.push("\nindex ${ms_since(t)}")
-        t = std.sys.Clock.now()
-        let city = bloodverse.layout_city(m, bloodverse.BUDGET)
-        out.push("\nlayout ${ms_since(t)}, ${city.buildings.len()} buildings for ${m.graph.stats.files} files")
-        return out
     }
     fail .Usage
 }

@@ -10,23 +10,31 @@ fn read_news(mut s: State, move n: News) {
     }
 }
 
-fn pick_folder() -> Option<str> needs { ui.desktop.Host } {
+/// What to tell the person when a system dialog does not work.
+fn dialog_problem(e: ui.desktop.Error) -> str {
+    match e {
+        .Unsupported => "This system has no file dialog. Start BloodVerse with the folder as its argument."
+        .Failed { message } | .InvalidInput { message } | .InvalidUrl { message } => "The file dialog failed: $message"
+    }
+}
+
+fn pick_folder(mut s: State) needs { ui.desktop.Host } {
     try {
         let found = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Open a project folder"), can_choose_files: false, can_choose_directories: true })?
-        if found is .Some(list) { if !list.is_empty() { return .Some(list[0].clone()) } }
-        .None
-    } catch { _ => .None }
+        if found is .Some(list) { if !list.is_empty() { s.start(list[0]) } }
+    } catch { e => s.notice = dialog_problem(e) }
 }
 
 /// Saves the graph where the user says. It holds relative paths, and no source text.
-fn export_graph(s: State) -> str needs { ui.desktop.Host, std.sys.Fs } {
-    let .Some(w) = s.world else { return "" }
-    try {
-        let chosen = ui.desktop.save_file(ui.desktop.SaveFileOptions { title: .Some("Export the graph"), default_name: .Some("${w.model.graph.project.name}-graph.json"), allowed_extensions: ["json"] })?
-        let .Some(path) = chosen else { return "" }
-        std.sys.Fs.write(path, std.bytes.of_str(std.json.encode(w.model.graph)))?
-        "Exported to $path"
-    } catch { _ => "The file could not be saved" }
+fn export_graph(mut s: State) needs { ui.desktop.Host, std.sys.Fs } {
+    let .Some(w) = s.world else { return }
+    let name = "${w.model.graph.project.name}-graph.json"
+    let text = std.json.encode(w.model.graph)
+    let chosen = try {
+        ui.desktop.save_file(ui.desktop.SaveFileOptions { title: .Some("Export the graph"), default_name: .Some(name), allowed_extensions: ["json"] })?
+    } catch { e => { s.notice = dialog_problem(e); return } }
+    let .Some(path) = chosen else { return }
+    s.notice = try { std.sys.Fs.write(path, std.bytes.of_str(text))?; "Exported to $path" } catch { std.sys.IoError { .. } => "Cannot write $path" }
 }
 
 /// Shows the window until it is closed. `folder` is opened at once when it is not empty.
@@ -49,8 +57,8 @@ fn run_window(folder: str, jobs: std.sync.Channel<Job>, news: std.sync.Channel<N
         }) {
         for want in std.mem.replace(mut s.wants, []) {
             match want {
-                .PickFolder => { if pick_folder() is .Some(root) { s.start(root) } }
-                .Export => s.notice = export_graph(s)
+                .PickFolder => pick_folder(mut s)
+                .Export => export_graph(mut s)
                 .Open { root } => { let _ = jobs.send(.Open { root: root.clone() }) }
                 .Rescan => { let _ = jobs.send(.Rescan) }
                 .Read { path } => { let _ = jobs.send(.Read { path: path.clone() }) }

@@ -1,0 +1,137 @@
+namespace bloodverse
+
+// What a whole scan of a real folder finds, and what it must never show.
+
+const FIXTURE: str = "fixtures/mixed-repo"
+
+fn graph_at(root: str, limits: Limits) -> Graph
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, EngineError } {
+    let s = open_session(root, limits, environment())?
+    let Update { graph, .. } = s.refresh()?
+    let .Some(g) = move graph else { fail EngineError.BadInput { message: "no graph" } }
+    g
+}
+
+fn file_paths(g: Graph) -> Vec<str> { [n.path.clone() for n in g.nodes if n.kind == "file"] }
+
+fn node_at(g: Graph, path: str) -> Node {
+    for n in g.nodes { if n.path == path { return n.clone() } }
+    Node { id: "", kind: "missing", path: path.clone(), name: "" }
+}
+
+fn run_program(exe: str, root: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } fails { GitFailed } {
+    let out = run_git(exe, environment(), root, args, [])?
+    std.text.from_utf8_lossy(out)
+}
+
+test "the fixture's files and imports are the ones really there" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let g = graph_at(FIXTURE, Limits {})?
+        let edges = ["${path_of_id(e.source)} ${e.evidence.form} ${path_of_id(e.target)}" for e in g.edges]
+        edges.sort()
+        assert edges == [
+            "src/auth.ts import src/session.ts", "src/index.ts reexport src/auth.ts", "src/index.ts reexport src/util/format.ts",
+            "src/legacy.js require src/util/format.ts", "src/main.ts dynamic src/util/format.ts", "src/main.ts import src/auth.ts",
+            "src/main.ts import src/styles.css", "src/main.ts import src/util/format.ts", "src/session.ts import src/auth.ts",
+        ]
+        let loose = ["${i.specifier} ${i.outcome} ${i.line}" for i in g.looseImports]
+        assert loose == ["react external 3", "./missing unresolved 4", "@/nowhere unresolved 5", "<expression> nonliteral 17"]
+        let main = node_at(g, "src/main.ts")
+        assert main.loc == Option.Some(20u64) && main.analysis == Option.Some("outline-imports") && main.parentId == Option.Some("folder:src")
+        assert main.bytes == Option.Some(std.sys.Fs.lstat(std.path.join(FIXTURE, "src/main.ts"))?.len)
+        assert node_at(g, "tools/report.py").analysis == Option.Some("basic") && node_at(g, "native/hello.blood").analysis == Option.Some("outline")
+        assert node_at(g, "dir with space/ünïcode.ts").analysis == Option.Some("outline-imports")
+        assert !g.diagnostics.is_empty()
+        for d in g.diagnostics { assert d.path == "src/broken.ts" }
+        // The same folder gives the same graph, byte for byte.
+        assert std.json.encode(g) == std.json.encode(graph_at(FIXTURE, Limits {})?)
+        let m = Model.from_graph(move g)
+        let reach = ["${m.graph.nodes[r.node].path} ${r.depth}" for r in m.reach(m.find("src/session.ts") ?? 0)]
+        assert reach == ["src/auth.ts 1", "src/index.ts 2", "src/main.ts 2"]
+    }
+}
+
+test "secrets, ignored files and folders behind a junction are never shown" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("bv-hide")?
+        defer t.close()?
+        let (root, outside) = (std.path.join(t.path(), "project"), std.path.join(t.path(), "outside"))
+        std.sys.Fs.create_dir(root)?
+        std.sys.Fs.create_dir(outside)?
+        save(outside, "private.ts", "export const OUTSIDE = 1")?
+        for f in ["logs/a.ts", "drop.tmp.ts", "keep.tmp.ts", "src/gen/g.ts", "node_modules/p/index.js", "dist/out.js"] { save(root, f, "x")? }
+        for f in [".env", "src/.env.local", "certs/server.pem", "id_rsa", ".ssh/config"] { save(root, f, "LEAKED")? }
+        save(root, ".gitignore", "logs/\n*.tmp.ts\n!keep.tmp.ts\n")?
+        save(root, "src/.gitignore", "/gen\n")?
+        save(root, "blob.bin", "\x01\0\x02")?
+        save(root, "src/uses-secret.ts", "import '../.env'\nimport '../node_modules/p/index.js'\nimport '../linked/private'\n")?
+        start_repo(root)?
+        if is_windows() {
+            let .Some(cmd) = std.sys.Env.var("ComSpec") else { assert false; return }
+            let _ = run_program(cmd, root, ["/c", "mklink", "/J", "linked", "..\\outside"])?
+            assert std.sys.Fs.exists(std.path.join(root, "linked/private.ts"))?
+        }
+        std.sys.Fs.remove(std.path.join(root, "id_rsa"))?
+        let g = graph_at(root, Limits {})?
+        let text = "${std.json.encode(g.nodes)}${std.json.encode(g.edges)}${std.json.encode(g.deletedPaths)}${std.json.encode(g.notes)}"
+        for word in ["LEAKED", ".env", "server.pem", "id_rsa", ".ssh", "private.ts", "linked", "logs", "drop.tmp", "gen/", "node_modules", "dist", "bv-hide"] {
+            if text.contains(word) { assert word == "never shown" }
+        }
+        assert text.contains("keep.tmp.ts") && node_at(g, "blob.bin").content == Option.Some("binary")
+        assert g.stats.skippedBy.links == (if is_windows() { 1u64 } else { 0u64 })
+        // A file is not read through a junction either, even when asked for by its path.
+        assert !read_preview(root, "linked/private.ts").reason.is_empty()
+        assert !read_preview(root, ".env").reason.is_empty() && read_preview(root, ".env").lines.is_empty()
+        // Taken away first, so that cleaning up cannot follow it.
+        if is_windows() { let _ = run_program(std.sys.Env.var("ComSpec") ?? "cmd.exe", root, ["/c", "rmdir", "linked"])? }
+        assert std.sys.Fs.exists(std.path.join(outside, "private.ts"))?
+    }
+}
+
+test "ignored files are the ones Git ignores" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("bv-same")?
+        defer t.close()?
+        let root = t.path().clone()
+        for f in ["a.log", "keep.log", "x/a.log", "x/y/b.txt", "x/y/c.md", "docs/a.txt", "docs/sub/a.txt", "foo bar.txt", "#hash", "tmp/z", "q/tmp/z", "deep/one/two/f.js", "deep/f.js", "A.LOG", "[x].ts", "x.ts"] { save(root, f, "x")? }
+        save(root, ".gitignore", "# comment\n*.log\n!keep.log\n/tmp/\ndocs/*.txt\ndeep/**/f.js\nfoo\\ bar.txt\n\\#hash\n\\[x\\].ts\n")?
+        save(root, "x/.gitignore", "!a.log\ny/*\n!y/c.md\n")?
+        run_in(root, ["init", "-q"])?
+        let .Some(git) = find_git("/nowhere-at-all", environment()).exe.clone() else { assert false; return }
+        let listed = run_program(git, root, ["ls-files", "--others", "--exclude-standard", "-z"])?
+        let want: Vec<str> = [p.clone() for p in listed.split("\0") if !p.is_empty()]
+        want.sort()
+        let got = file_paths(graph_at(root, Limits {})?)
+        got.sort()
+        assert got == want
+    }
+}
+
+test "conflicts are reported, and paths outside the scanned folder are not" {
+    let r = parse_status("u UU N... 100644 100644 100644 100644 a b c sub/a b.ts\0? other/x.ts\0", "sub/")
+    assert r == [GitFact { path: "a b.ts", status: "conflicted" }]
+}
+
+test "a scan writes nothing, and its graph names no absolute path and holds no source" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("bv-quiet")?
+        defer t.close()?
+        let root = t.path().clone()
+        save(root, "a.ts", "export const SOURCE_TEXT = 'only here'\n")?
+        start_repo(root)?
+        save(root, "a.ts", "export const other = 'SOURCE_TEXT'\n")?
+        let before = git_stamp(root)
+        let text = std.json.encode(graph_at(root, Limits {})?)
+        assert !before.is_empty() && git_stamp(root) == before
+        assert !text.contains("SOURCE_TEXT") && !text.contains("bv-quiet/") && !text.contains("bv-quiet\\\\")
+        run_in(root, ["commit", "-qam", "two"])?
+        assert git_stamp(root) != before
+    }
+}
+
+test "the file limit stops a scan and says so" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let g = graph_at(FIXTURE, Limits { max_files: 3 })?
+        assert g.stats.files == 3 && g.stats.truncated
+    }
+}
