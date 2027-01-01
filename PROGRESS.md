@@ -18,7 +18,7 @@ to `4bbdcbf`).
 | 4 Live updates and hardening | Done |
 | 5 Release readiness | Done, except for the points below |
 
-`test.ps1`: lint, 54 core tests and 13 app tests pass. Measurements are in `docs/toolchain.md`.
+`test.ps1`: lint (one advice, a false positive), 54 core tests and 14 app tests pass, also in a fresh clone. Measurements are in `docs/toolchain.md`.
 
 ## Not done
 

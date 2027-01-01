@@ -203,3 +203,24 @@ test "the city takes clicks, drags and the wheel" {
     w.input_with(mut s, .Wheel { x, y, dy: 40.0, dx: 0.0, phase: .None, momentum_phase: .None, precise: false }, draw, act)
     assert s.camera.distance > far
 }
+
+test "the city keeps room in a small window, and clicks still land on it" {
+    let s = opened()?
+    for width in [640.0f32, 800.0, 1100.0, 1374.0, 2400.0] {
+        update(mut s, .Resized { w: width, h: 520.0 })
+        assert s.pane_w() >= width * 0.3
+        let sum = s.left_w() + s.pane_w() + s.right_w() - width
+        assert sum > -0.5 && sum < 0.5
+    }
+    assert s.left_w() == LEFT && s.right_w() == RIGHT
+    update(mut s, .Resized { w: 800.0, h: 520.0 })
+    let w = ui.Scene.open<Msg>(64, s.w, s.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let yaw = s.camera.yaw
+    let x = s.left_w() + 10.0
+    w.input_with(mut s, .Down { x, y: TOP + 100.0 }, draw, act)
+    w.input_with(mut s, .Move { x: x + 60.0, y: TOP + 100.0 }, draw, act)
+    w.input_with(mut s, .Up { x: x + 60.0, y: TOP + 100.0 }, draw, act)
+    assert s.camera.yaw != yaw
+}

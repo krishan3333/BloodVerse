@@ -40,6 +40,8 @@ signatures. Run them inside `app/` to see the `ui` packages.
 With 10,000 files open, the window used 324 MB and about 1% of one processor core when idle. The earlier web
 version took 1.7 s and 12.3 s for the first scan.
 
-The JavaScript and TypeScript reader was compared with TypeScript 6.0.3 on ten installed packages, about 37,000
-symbols and 11,600 imports. Every symbol, with its lines, was the same. Eleven imports differed, all of them
-`.` or `./`, which BloodVerse follows to the folder's index file.
+The JavaScript and TypeScript reader was compared with TypeScript 6.0.3 on installed packages: `zod`, `three` (source
+and examples), `typescript/lib`, `@types`, `react-dom` and `playwright-core/types`, 33,171 symbols together. The
+differences found were fixed, and at the last comparison of each every symbol had the same name and lines. Eleven
+imports in `@types` still differ. All are `.` or `./`, which BloodVerse follows to the folder's index file. These
+packages guided the fixes, so other code may still show differences. The comparison script went with the web version.

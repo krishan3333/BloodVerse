@@ -55,29 +55,31 @@ fn draw_top(s: State, mut v: ui.View<Msg>) {
     let st = panel(mut v, PANEL)
     let ready = s.world.is_some()
     v.row("top", ui.Box { w: .Fill, h: .Fixed(TOP), gap: 8.0, align: .Center, pad: pad(14.0, 0.0, 14.0, 0.0), style: st }) { mut v =>
-        say(mut v, "brand", "BloodVerse", TEXT, 15.0, ui.FACE_SEMIBOLD)
-        v.spacer("gap", .Fixed(8.0), .Fill)
+        if !s.narrow() {
+            say(mut v, "brand", "BloodVerse", TEXT, 15.0, ui.FACE_SEMIBOLD)
+            v.spacer("gap", .Fixed(8.0), .Fill)
+        }
         button(mut v, "open", "Open folder", true, .PickFolder)
         button(mut v, "rescan", if s.busy { "Scanning…" } else { "Rescan" }, ready && !s.busy, .Rescan)
         button(mut v, "reset", "Reset view", ready, .ResetView)
         button(mut v, "arcs", if s.arcs { "Hide imports" } else { "Show imports" }, ready, .Arcs)
         button(mut v, "export", "Export JSON", ready, .Export)
         v.spacer("push", .Fill, .Fill)
-        say(mut v, "by", "Colour by", MUTED)
+        if !s.narrow() { say(mut v, "by", "Colour by", MUTED) }
         ui.kit.segments(mut v, "paint", ["Language", "Git status"], s.paint, 190.0, .Dark) { ix => .Paint { ix } }
     }
 }
 
 fn draw_left(s: State, mut v: ui.View<Msg>) {
     let st = panel(mut v, PANEL)
-    v.col("left", ui.Box { w: .Fixed(LEFT), h: .Fill, style: st }) { mut v =>
+    v.col("left", ui.Box { w: .Fixed(s.left_w()), h: .Fill, style: st }) { mut v =>
         v.col("tools", ui.Box { w: .Fill, h: .Fixed(LIST_TOP), gap: 8.0, pad: pad(12.0, 10.0, 12.0, 6.0) }) { mut v =>
             let field = v.style(ui.Style {
                 bg: .Some(rgb(RAISED)), radius: 6.0, border_w: 1.0, border: .Some(rgb(LINE)), color: .Some(rgb(TEXT)), pad: pad(9.0, 0.0, 9.0, 0.0),
                 font: ui.Font.sized(12.5, ui.FACE_REGULAR),
             })
             v.field("search", "Search files (Ctrl+F)", s.search, ui.FieldSpec { h: .Fixed(30.0), style: field }, { move t => .Search { text: move t } })
-            ui.kit.segments(mut v, "side", ["Files", "Changes"], s.side, LEFT - 24.0, .Dark) { ix => .Side { ix } }
+            ui.kit.segments(mut v, "side", ["Files", "Changes"], s.side, s.left_w() - 24.0, .Dark) { ix => .Side { ix } }
         }
         if s.rows.is_empty() && s.world.is_some() {
             v.col("none", ui.Box { w: .Fill, h: .Fill, pad: pad(14.0, 12.0, 14.0, 0.0) }) { mut v =>
@@ -204,7 +206,7 @@ fn draw_hover(w: World, b: u64, mut v: ui.View<Msg>) {
 
 fn draw_right(s: State, mut v: ui.View<Msg>) {
     let st = panel(mut v, PANEL)
-    v.col("right", ui.Box { w: .Fixed(RIGHT), h: .Fill, style: st }) { mut v =>
+    v.col("right", ui.Box { w: .Fixed(s.right_w()), h: .Fill, style: st }) { mut v =>
         let .Some(w) = s.world else { return }
         v.scroll("info", ui.Box { w: .Fill, h: .Fill, gap: 5.0, pad: pad(16.0, 14.0, 16.0, 16.0) }) { mut v =>
             if s.selected is .Some(n) { draw_file(s, w, n, mut v) } else { draw_overview(s, w, mut v) }
@@ -435,11 +437,13 @@ fn draw_line(text: str, i: u64, language: str, marked: bool, mut v: ui.View<Msg>
 fn draw_bottom(s: State, mut v: ui.View<Msg>) {
     let st = panel(mut v, PANEL)
     v.row("bottom", ui.Box { w: .Fill, h: .Fixed(BOTTOM), gap: 16.0, align: .Center, pad: pad(14.0, 0.0, 14.0, 0.0), style: st }) { mut v =>
-        say(mut v, "root", if s.root.is_empty() { "No folder open" } else { s.root.clone() }, MUTED, 11.5)
+        // A message matters more than the path and the time when there is no room for all of them.
+        let short = s.narrow() && !s.notice.is_empty()
+        if !short { say(mut v, "root", if s.root.is_empty() { "No folder open" } else { s.root.clone() }, MUTED, 11.5) }
         v.spacer("push", .Fill, .Fill)
         if !s.notice.is_empty() { say(mut v, "notice", s.notice, TEXT, 11.5); v.describe_live_polite() }
         if s.world is .Some(w) {
-            say(mut v, "time", "Read in ${w.milliseconds} ms", MUTED, 11.5)
+            if !short { say(mut v, "time", "Read in ${w.milliseconds} ms", MUTED, 11.5) }
             say(mut v, "watch", if s.watching { "Watching for changes" } else { "Not watching: press F5 to update" }, if s.watching { GREEN } else { AMBER }, 11.5)
         }
     }

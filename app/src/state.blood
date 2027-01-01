@@ -89,7 +89,11 @@ pub fn new_list(count: u64, row: f32, view: f32) -> ui.VList {
     ui.VList.from(count + 1, 0, Vec.filled(count, ui.engine.units(row)), Vec.filled(count, false), std.f32.max(view, row), row * 4.0)
 }
 
-pub fn State.pane_w(s: State) -> f32 { std.f32.max(120.0, s.w - LEFT - RIGHT) }
+/// The side panels give way in a small window, so that the city keeps some room.
+pub fn State.left_w(s: State) -> f32 { std.f32.min(LEFT, std.f32.max(200.0, s.w * 0.22)) }
+pub fn State.right_w(s: State) -> f32 { std.f32.min(RIGHT, std.f32.max(240.0, s.w * 0.28)) }
+pub fn State.pane_w(s: State) -> f32 { std.f32.max(120.0, s.w - s.left_w() - s.right_w()) }
+pub fn State.narrow(s: State) -> bool { s.w < 950.0 }
 pub fn State.pane_h(s: State) -> f32 { std.f32.max(120.0, s.h - TOP - BOTTOM) }
 pub fn State.source_h(s: State) -> f32 { std.f32.max(80.0, s.pane_h() * 0.45) }
 pub fn State.lens(s: State) -> bloodverse.Lens { s.camera.lens(s.pane_w(), s.pane_h()) }
