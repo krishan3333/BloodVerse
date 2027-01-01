@@ -1,0 +1,5 @@
+namespace hello
+
+pub fn greeting() -> str { "hi" }
+
+pub fn main() {}

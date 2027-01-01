@@ -11,15 +11,18 @@ export interface Limits { maxFiles: number; maxFileBytes: number }
 export class Engine {
   exe: string;
   timeoutMs: number;
-  constructor(exe: string, timeoutMs = 60_000) {
+  private leading: string[];
+  /** `leading` arguments let a test run a stand-in script in place of the engine. */
+  constructor(exe: string, timeoutMs = 60_000, leading: string[] = []) {
     this.exe = exe;
     this.timeoutMs = timeoutMs;
+    this.leading = leading;
   }
 
   private async call<S extends z.ZodType>(schema: S, args: string[], input: unknown, signal?: AbortSignal): Promise<z.infer<S>> {
     let stdout: Buffer;
     try {
-      stdout = await runProcess(this.exe, args, {
+      stdout = await runProcess(this.exe, [...this.leading, ...args], {
         input: input === undefined ? '' : JSON.stringify(input), signal, timeoutMs: this.timeoutMs,
       });
     } catch (error) {

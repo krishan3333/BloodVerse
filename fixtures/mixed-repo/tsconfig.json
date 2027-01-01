@@ -1,0 +1,4 @@
+{
+  // Comments are allowed here.
+  "compilerOptions": { "paths": { "@/*": ["./src/*"] } }
+}
