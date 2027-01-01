@@ -107,23 +107,24 @@ fn draw_row(s: State, w: World, i: u64, mut v: ui.View<Msg>) {
     let depth = match row { .Folder { depth, .. } => depth, .File { depth, .. } => depth, .Deleted { .. } => 0u64 }
     let left = 12.0 + std.f32.min(depth.to_f32(), 12.0) * 13.0
     v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(ROW), gap: 6.0, align: .Center, pad: pad(left, 0.0, 10.0, 0.0), style: st }) { mut v =>
+        // A click belongs to the row only when it is said before the row's contents.
         match row {
             .Folder { folder, open, .. } => {
+                v.on_click(.Toggle { folder })
+                v.describe_label("Folder ${w.model.folders[folder].name}, ${if open { "open" } else { "closed" }}")
                 say(mut v, "a", if open { "▾" } else { "▸" }, MUTED, 11.0)
                 say(mut v, "n", w.model.folders[folder].name, TEXT, 12.5, ui.FACE_MEDIUM)
                 say(mut v, "c", "${w.model.folders[folder].total}", MUTED, 11.0)
-                v.on_click(.Toggle { folder })
-                v.describe_label("Folder ${w.model.folders[folder].name}, ${if open { "open" } else { "closed" }}")
             }
             .File { node, .. } => {
                 let n = w.model.graph.nodes[node]
+                v.on_click(.Select { node })
+                v.describe_label("${n.path} ${git_of(n)}")
                 let dot = v.style(ui.Style { bg: .Some(rgb(language_ink(language_of(n)))), radius: 2.0 })
                 v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot })
                 let mark = w.marks[node]
                 if mark != Mark.Nothing { say(mut v, "m", mark.glyph(), mark.ink(), 10.0) }
                 say(mut v, "n", if s.filtering() || s.side == 1 { n.path } else { n.name })
-                v.on_click(.Select { node })
-                v.describe_label("${n.path} ${git_of(n)}")
             }
             .Deleted { at } => {
                 say(mut v, "m", "✕", RED, 11.0)
@@ -137,7 +138,6 @@ fn draw_city(s: State, mut v: ui.View<Msg>) {
     let sky = panel(mut v, SKY)
     v.stack("city", ui.Box { w: .Fill, h: .Fill, style: sky }) { mut v =>
         v.tris(s.mesh)
-        v.on_input { move e => city_input(s, e) }
         v.describe_label("City of files. Every file is also in the list on the left.")
         if s.world is .Some(w) {
             let plate = v.style(ui.Style { bg: .Some(ui.Color.srgb(18u8, 22u8, 28u8, 0.72)), radius: 4.0 })
@@ -160,6 +160,8 @@ fn draw_city(s: State, mut v: ui.View<Msg>) {
             }
         }
     }
+    // Unlike a click, raw input belongs to the container that was just closed.
+    v.on_input { move e => city_input(s, e) }
 }
 
 fn city_input(s: State, e: ui.InputEvent) -> ui.Reply<Msg> {
@@ -230,7 +232,7 @@ fn git_text(w: World) -> str {
         "none" => "Not a repository", "unavailable" => "Not available",
         _ => {
             let changed = w.model.graph.deletedPaths.len()
-            for n in w.model.graph.nodes { if n.gitStatus is .Some(g) { if g != "unchanged" { changed += 1 } } }
+            for n in w.model.graph.nodes { if n.gitStatus is .Some(g) { if g != "clean" { changed += 1 } } }
             if changed == 0 { "No changes" } else { plural(changed, "changed file", "changed files") }
         }
     }
@@ -273,13 +275,13 @@ fn draw_languages(s: State, w: World, mut v: ui.View<Msg>) {
 fn draw_language(s: State, name: str, count: u64, i: u64, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: if s.language == name { .Some(rgb(0x2b3a52)) } else { .None }, hover_bg: .Some(rgb(RAISED)), radius: 4.0 })
     v.row_at("lang", i, ui.Box { w: .Fill, h: .Fixed(22.0), gap: 8.0, align: .Center, pad: pad(6.0, 0.0, 6.0, 0.0), style: st }) { mut v =>
+        v.on_click(.Language { name: name.clone() })
+        v.describe_label("Show only ${language_label(name)}")
         let dot = v.style(ui.Style { bg: .Some(rgb(language_ink(name))), radius: 2.0 })
         v.rect("dot", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: dot })
         say(mut v, "n", language_label(name))
         v.spacer("p", .Fill, .Fixed(1.0))
         say(mut v, "c", "$count", MUTED)
-        v.on_click(.Language { name: name.clone() })
-        v.describe_label("Show only ${language_label(name)}")
     }
 }
 
@@ -295,10 +297,10 @@ fn draw_help(mut v: ui.View<Msg>) {
 fn link_row(mut v: ui.View<Msg>, name: str, ix: u64, text: str, note: str, color: u64, move m: Msg) {
     let st = v.style(ui.Style { hover_bg: .Some(rgb(RAISED)), radius: 4.0, clip_children: true })
     v.row_at(name, ix, ui.Box { w: .Fill, h: .Fixed(20.0), gap: 8.0, align: .Center, pad: pad(4.0, 0.0, 4.0, 0.0), style: st }) { mut v =>
-        say(mut v, "t", text, color)
-        if !note.is_empty() { say(mut v, "n", note, MUTED, 11.0) }
         v.on_click(move m)
         v.describe_label("$text $note")
+        say(mut v, "t", text, color)
+        if !note.is_empty() { say(mut v, "n", note, MUTED, 11.0) }
     }
 }
 
@@ -329,7 +331,7 @@ fn draw_file(s: State, w: World, at: u64, mut v: ui.View<Msg>) {
     fact(mut v, "size", "Size", "${if n.loc is .Some(c) { "${plural(c, "line", "lines")}, " } else { "" }}${size_text(n.bytes ?? 0)}")
     let mark = w.marks[at]
     let status = git_of(n)
-    if !status.is_empty() && status != "unchanged" { fact(mut v, "git", "Git", "${mark.glyph()} $status", mark.ink()) }
+    if !status.is_empty() && status != "clean" { fact(mut v, "git", "Git", "${mark.glyph()} $status", mark.ink()) }
     fact(mut v, "how", "Analysis", match n.analysis.clone() ?? "" { "outline-imports" => "Outline and imports", "outline" => "Outline only", _ => "Size and language only" })
     if n.analysisReason is .Some(why) { v.text_box("why", why, .Fill, .Hug, st) }
 
@@ -419,10 +421,13 @@ fn draw_line(text: str, i: u64, language: str, marked: bool, mut v: ui.View<Msg>
         while cut < line.len() && !line.is_char_boundary(cut) { cut += 1 }
         let shown = line[0..cut]
         let parts = spans(shown, language)
-        for k in 0..parts.len() {
-            let color = match parts[k].tone { .Plain => 0xcfd6dd, .Word => 0xc792c9, .Text => 0x9cc48a, .Number => 0xd9a86c, .Comment => 0x6b7885 }
-            let code = ink_style(mut v, 11.5, ui.FACE_MONO, color)
-            v.text("c$k", shown[parts[k].start..parts[k].end], code)
+        // Wider than the panel, so that a long line is cut at the edge and not squeezed.
+        v.row("code", ui.Box { w: .Fixed(2400.0), h: .Fill, align: .Center }) { mut v =>
+            for k in 0..parts.len() {
+                let color = match parts[k].tone { .Plain => 0xcfd6dd, .Word => 0xc792c9, .Text => 0x9cc48a, .Number => 0xd9a86c, .Comment => 0x6b7885 }
+                let code = ink_style(mut v, 11.5, ui.FACE_MONO, color)
+                v.text("c$k", shown[parts[k].start..parts[k].end], code)
+            }
         }
     }
 }

@@ -12,8 +12,9 @@ fn next_scan(news: std.sync.Channel<News>) -> Option<(World, u64)> {
 
 test "the worker scans, notices a change by itself, reads source, and stops" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
-        let t = std.sys.TempDir.new()?
-        let root = t.path()
+        let t = std.r#test.TempDir.with_prefix("bv-worker")?
+        defer t.close()?
+        let root = t.path().clone()
         std.sys.Fs.write(std.path.join(root, "a.ts"), std.bytes.of_str("export const a = 1\n"))?
         let env = bloodverse.environment()
         let jobs = std.sync.Channel.new<Job>(0)

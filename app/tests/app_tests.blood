@@ -1,8 +1,9 @@
 namespace app
 
 fn file(path: str, language: str, loc: u64) -> bloodverse.FileEntry {
-    let name = if path.split("/").last() is .Some(n) { n.clone() } else { path.clone() }
-    bloodverse.FileEntry { path: path.clone(), name, parent: bloodverse.parent_of(path), language: language.clone(), bytes: loc * 20, loc: .Some(loc), content: "text", fingerprint: "$loc" }
+    let folder = bloodverse.parent_of(path)
+    let name: str = if folder.is_empty() { path.clone() } else { path[folder.len() + 1..path.len()].clone() }
+    bloodverse.FileEntry { path: path.clone(), name, parent: folder, language: language.clone(), bytes: loc * 20, loc: .Some(loc), content: "text", fingerprint: "$loc" }
 }
 
 fn imports(path: str, targets: Vec<str>) -> bloodverse.FileFacts {
@@ -21,8 +22,8 @@ fn world_of(files: Vec<bloodverse.FileEntry>, git: Vec<bloodverse.GitFact>) -> W
     let g = bloodverse.build_graph(bloodverse.GraphRequest {
         schemaVersion: bloodverse.SCHEMA_VERSION, revision: 1, projectName: "demo", gitState: "ok",
         inventory: bloodverse.Inventory {
-            schemaVersion: bloodverse.SCHEMA_VERSION, engineVersion: bloodverse.ENGINE_VERSION, files, folders: ["src"], skipped: bloodverse.SkipCounts {}, notes: [], truncated: false,
-        }, facts, git,
+            schemaVersion: bloodverse.SCHEMA_VERSION, engineVersion: bloodverse.ENGINE_VERSION, files: files.clone(), folders: ["src"], skipped: bloodverse.SkipCounts {}, notes: [], truncated: false,
+        }, facts, git: git.clone(),
     })?
     make_world(move g, "", 5)
 }
@@ -118,30 +119,32 @@ test "one failed rescan keeps the city, and a failed opening says so" {
     assert s.phase == Phase.Failed { message: "This folder cannot be opened" }
 }
 
-fn nodes_drawn(s: State) -> u64 {
+/// How many pieces of text the window shows.
+fn texts_drawn(s: State) -> u64 {
     let w = ui.Scene.open<Msg>(64, s.w, s.h)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    w.decl.len()
+    sh.runs
 }
 
 test "every state of the window can be drawn" {
-    let empty = nodes_drawn(State {})
-    assert empty > 20
+    let empty = texts_drawn(State {})
+    assert empty > 6
     let s = State {}
     s.start("C:/demo")
-    assert nodes_drawn(s) > 20
+    assert texts_drawn(s) > 6
     s.fail_with("This folder cannot be opened")
-    assert nodes_drawn(s) > 20
+    assert texts_drawn(s) > 6
     let t = opened()?
-    let plain = nodes_drawn(t)
+    let plain = texts_drawn(t)
     assert plain > empty
     update(mut t, .Select { node: node(t, "src/c.ts") })
+    let before = texts_drawn(t)
     t.show_source(bloodverse.Preview { path: "src/c.ts", lines: ["export const é = \"ü\" // ☕", "", "\treturn 1"], reason: "", shown: 3, total: 3 })
-    assert nodes_drawn(t) > plain
+    assert texts_drawn(t) > before + 3
     update(mut t, .Side { ix: 1 })
     update(mut t, .Resized { w: 500.0, h: 300.0 })
-    assert nodes_drawn(t) > 20
+    assert texts_drawn(t) > 6
 }
 
 test "a row in the list can be clicked, and keys work" {
@@ -161,7 +164,8 @@ test "a row in the list can be clicked, and keys work" {
 test "line colours cover each line once" (seed: u64, mut t: std.Tape) {
     let pieces = ["\"", "'", "`", "//", "#", "\\", " ", "é", "☕", "let", "12.5", "x", "*", "/", "{"]
     let line = ""
-    for _ in 0..t.below(14) { line.push(pieces[t.below(pieces.len())]) }
+    for _ in 0..t.pick(14) { line.push(pieces[t.pick(pieces.len())]) }
+    assert seed < 1000000
     for language in ["typescript", "python", "markdown", "css"] {
         let at: u64 = 0
         for p in spans(line, language) { assert p.start == at && p.end > at && line.is_char_boundary(p.end); at = p.end }
@@ -172,4 +176,30 @@ test "line colours cover each line once" (seed: u64, mut t: std.Tape) {
 test "keywords, text, numbers and comments have their colours" {
     let tones = [p.tone for p in spans("const a = 'let' + 12 // return", "typescript")]
     assert tones == [Tone.Word, Tone.Plain, Tone.Text, Tone.Plain, Tone.Number, Tone.Comment]
+}
+
+test "the city takes clicks, drags and the wheel" {
+    let s = opened()?
+    let w = ui.Scene.open<Msg>(64, s.w, s.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let .Some(world) = s.world else { assert false; return }
+    let .Some(b) = world.at[node(s, "src/c.ts")] else { assert false; return }
+    let h = world.city.buildings[b]
+    let .Some(p) = s.lens().point(bloodverse.Vec3 { x: h.x, y: h.height, z: h.z }) else { assert false; return }
+    let (x, y) = (p.0 + LEFT, p.1 + TOP)
+    w.input_with(mut s, .Move { x, y }, draw, act)
+    assert s.hover == Option.Some(b)
+    w.input_with(mut s, .Down { x, y }, draw, act)
+    assert s.grab.is_some()
+    w.input_with(mut s, .Up { x, y }, draw, act)
+    assert s.selected == Option.Some(node(s, "src/c.ts"))
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let (yaw, far) = (s.camera.yaw, s.camera.distance)
+    w.input_with(mut s, .Down { x: LEFT + 30.0, y: 200.0 }, draw, act)
+    w.input_with(mut s, .Move { x: LEFT + 90.0, y: 200.0 }, draw, act)
+    w.input_with(mut s, .Up { x: LEFT + 90.0, y: 200.0 }, draw, act)
+    assert s.camera.yaw != yaw && s.selected.is_some()
+    w.input_with(mut s, .Wheel { x, y, dy: 40.0, dx: 0.0, phase: .None, momentum_phase: .None, precise: false }, draw, act)
+    assert s.camera.distance > far
 }

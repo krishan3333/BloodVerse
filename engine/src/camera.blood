@@ -36,7 +36,9 @@ pub fn Camera.lens(c: Camera, width: f32, height: f32) -> Lens {
 
 /// The camera that shows the whole city in a view of this shape.
 pub fn Camera.showing(city: City, width: f32, height: f32) -> Camera {
-    let across = (city.width * city.width + city.length * city.length).sqrt()
+    let tallest: f32 = 0.0
+    for b in city.buildings { tallest = std.f32.max(tallest, b.height) }
+    let across = (city.width * city.width + city.length * city.length).sqrt() + tallest
     let narrow = std.f32.min(1.0, std.f32.max(width, 1.0) / std.f32.max(height, 1.0))
     Camera { distance: std.f32.max(6.0, across * 1.15 / narrow) }
 }
