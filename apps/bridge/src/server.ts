@@ -84,7 +84,8 @@ export function startServer(session: Session, options: { port?: number; webDir: 
       res.writeHead(200, { ...HEADERS, 'Content-Type': 'text/event-stream; charset=utf-8' });
       res.write(`event: status\ndata: ${JSON.stringify(session.health())}\n\n`);
       streams.add(res);
-      req.on('close', () => streams.delete(res));
+      // The request closes as soon as its empty body is read; the response closes when the page leaves.
+      res.on('close', () => streams.delete(res));
       return;
     }
     if (route === 'GET /api/graph' || route === 'GET /api/export') {

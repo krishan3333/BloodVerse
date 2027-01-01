@@ -93,6 +93,27 @@ describe('source', () => {
   });
 });
 
+describe('events', () => {
+  it('keeps sending after the first message', async () => {
+    const stop = new AbortController();
+    const res = await fetch(`http://127.0.0.1:${server.port}/api/events`, { headers: { authorization: `Bearer ${server.token}` }, signal: stop.signal });
+    const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+    expect((await reader.read()).value).toContain('event: status');
+    await new Promise((r) => setTimeout(r, 100));
+    write(root, { 'src/later.ts': 'export {};\n' });
+    await session.refresh();
+    let text = '';
+    while (!text.includes('event: graph')) {
+      const part = await reader.read();
+      if (part.done) throw new Error('the stream ended');
+      text += part.value;
+    }
+    expect(text).toContain('src/later.ts');
+    stop.abort();
+    await reader.cancel().catch(() => {});
+  });
+});
+
 describe('data routes', () => {
   it('exports metadata without source or absolute paths', async () => {
     const r = await call('/api/export');

@@ -63,7 +63,7 @@ async function clickBuilding(page: Page, file: string) {
     for (let x = 0.15; x < 0.85; x += 0.02) {
       const at = [canvas.x + canvas.width * x, canvas.y + canvas.height * y] as const;
       await page.mouse.move(...at);
-      if ((await tip.count()) > 0 && (await tip.innerText()).startsWith(`${file}\n`)) {
+      if ((await tip.allInnerTexts()).some((t) => t.startsWith(`${file}\n`))) {
         await page.mouse.click(...at);
         return;
       }
