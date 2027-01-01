@@ -1,0 +1,67 @@
+namespace app
+
+/// A colour in 0..255, kept as numbers so that faces can be shaded.
+@derive(Copy)
+pub struct Ink { pub r: f32, pub g: f32, pub b: f32 }
+
+pub fn ink(rgb: u64) -> Ink { Ink { r: (rgb / 65536 % 256).to_f32(), g: (rgb / 256 % 256).to_f32(), b: (rgb % 256).to_f32() } }
+pub fn Ink.times(i: Ink, by: f32) -> Ink { Ink { r: i.r * by, g: i.g * by, b: i.b * by } }
+/// `part` of the way from `a` to `b`.
+pub fn Ink.toward(a: Ink, b: Ink, part: f32) -> Ink { Ink { r: a.r + (b.r - a.r) * part, g: a.g + (b.g - a.g) * part, b: a.b + (b.b - a.b) * part } }
+
+fn channel(v: f32) -> u8 { std.f32.max(0.0, std.f32.min(255.0, v)).to_u8() }
+pub fn Ink.color(i: Ink, alpha: f32 = 1.0) -> ui.Color { ui.Color.srgb(channel(i.r), channel(i.g), channel(i.b), alpha) }
+pub fn rgb(value: u64) -> ui.Color { ink(value).color() }
+
+pub const SKY: u64 = 0x12161c
+pub const PANEL: u64 = 0x181d24
+pub const RAISED: u64 = 0x222933
+pub const LINE: u64 = 0x2c3440
+pub const TEXT: u64 = 0xe3e8ee
+pub const MUTED: u64 = 0x97a3b0
+pub const ACCENT: u64 = 0x6aa6ff
+pub const INCOMING: u64 = 0xf0a35e
+pub const GREEN: u64 = 0x62c073
+pub const AMBER: u64 = 0xe0a63c
+pub const RED: u64 = 0xee6a63
+
+/// A file's state. Each one has its own shape as well as its colour.
+@derive(Copy, Eq)
+pub enum Mark { Nothing, Modified, Added, Problem }
+
+pub fn Mark.ink(m: Mark) -> u64 { match m { .Nothing => MUTED, .Modified => AMBER, .Added => GREEN, .Problem => RED } }
+pub fn Mark.glyph(m: Mark) -> str { match m { .Nothing => "", .Modified => "●", .Added => "▲", .Problem => "◆" } }
+pub fn Mark.rank(m: Mark) -> u64 { match m { .Nothing => 0, .Modified => 1, .Added => 2, .Problem => 3 } }
+
+pub fn mark_of(git: str, has_problem: bool) -> Mark {
+    if has_problem || git == "conflicted" { .Problem } else if git == "added" || git == "untracked" { .Added }
+    else if git == "modified" || git == "renamed" { .Modified } else { .Nothing }
+}
+
+pub fn language_ink(name: str) -> u64 {
+    match name {
+        "typescript" => 0x5b8def, "javascript" => 0xcdb54a, "python" => 0x4fa08b, "blood" => 0xc9566b, "go" => 0x6fa8c9, "rust" => 0xc07f52,
+        "java" => 0xb0713f, "kotlin" => 0x9a78d0, "swift" => 0xd6795a, "c" => 0x7d8fb3, "cpp" => 0x8a7fc0, "csharp" => 0x7aa35a,
+        "ruby" => 0xb5525c, "php" => 0x8489bd, "vue" => 0x5fa777, "svelte" => 0xcf6b45, "css" => 0xa86fb5, "html" => 0xc4714f,
+        "markdown" => 0x8b95a1, "json" => 0x78818c, "yaml" => 0x78818c, "toml" => 0x78818c, "shell" => 0x7f9a68, "powershell" => 0x5a7fae,
+        "sql" => 0xa89163, _ => 0x68717c,
+    }
+}
+
+fn capitalized(name: str) -> str {
+    if name.is_empty() { return "Other" }
+    let first: str = name[0..1].clone()
+    let rest: str = name[1..name.len()].clone()
+    "${std.text.ascii_upper_str(first)}$rest"
+}
+
+pub fn language_label(name: str) -> str {
+    match name {
+        "typescript" => "TypeScript", "javascript" => "JavaScript", "css" => "CSS", "html" => "HTML", "json" => "JSON", "yaml" => "YAML",
+        "toml" => "TOML", "sql" => "SQL", "xml" => "XML", "php" => "PHP", "cpp" => "C++", "csharp" => "C#", "powershell" => "PowerShell",
+        "cmake" => "CMake", "unknown" => "Other",
+        _ => capitalized(name),
+    }
+}
+
+pub fn plural(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }

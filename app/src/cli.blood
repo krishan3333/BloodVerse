@@ -17,7 +17,7 @@ fn limits_from(args: Vec<str>) -> bloodverse.Limits fails { CliError } {
 
 fn first_graph(root: str, limits: bloodverse.Limits) -> bloodverse.Graph
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, bloodverse.EngineError, CliError } {
-    let s = bloodverse.open_session(root, limits)?
+    let s = bloodverse.open_session(root, limits, bloodverse.environment())?
     let bloodverse.Update { graph, .. } = s.refresh()?
     let .Some(g) = move graph else { fail .UnknownFile }
     g
@@ -36,7 +36,7 @@ fn run(args: Vec<str>) -> str
         return std.json.encode(m.impact(at))
     }
     if args[0] == "bench" {
-        let s = bloodverse.open_session(args[1], limits)?
+        let s = bloodverse.open_session(args[1], limits, bloodverse.environment())?
         let t = std.sys.Clock.now()
         let bloodverse.Update { graph, .. } = s.refresh()?
         let .Some(g) = move graph else { fail .UnknownFile }

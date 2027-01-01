@@ -1,0 +1,136 @@
+namespace app
+
+// The background task that reads the folder, so the window never waits for the disk.
+
+pub enum Job { Open { root: str }, Rescan, Read { path: str }, Stop }
+pub enum News {
+    Scanned { root: str, world: World, changed: u64 },
+    Unchanged { root: str },
+    Source { root: str, preview: bloodverse.Preview },
+    Failed { root: str, message: str },
+    /// Whether changes are noticed by themselves. False when the system cannot watch the folder.
+    Watching { on: bool },
+}
+
+/// Changes this close together become one scan.
+pub const SETTLE_MS: u64 = 400
+/// How long the worker waits for a change before it looks for a job.
+const LISTEN_MS: u64 = 40
+
+pub fn watch_rules() -> Vec<str> {
+    let out: Vec<str> = ["*.tmp", "*.swp", "*~"]
+    for f in bloodverse.excluded_folders() { out.push("$f/") }
+    out
+}
+
+fn start_watch(root: str) -> Option<watch.Watch> needs { std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    try {
+        let w = watch.Watch.open(watch.Config { ignore: watch_rules(), coalesce_ms: SETTLE_MS, gitignore: true })?
+        let fine = w.attach(root).is_some()
+        if fine { .Some(move w) } else { watch.Watch.close(move w); .None }
+    } catch { _ => .None }
+}
+
+/// Scans once and says what came of it.
+pub fn scan_once(mut session: bloodverse.Session, move root: str) -> News needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    try {
+        let bloodverse.Update { graph, changes, git_reason, milliseconds } = session.refresh()?
+        match move graph {
+            .None => .Unchanged { root }
+            .Some(g) => .Scanned {
+                root, world: make_world(move g, move git_reason, milliseconds), changed: changes.added.len() + changes.changed.len() + changes.removed.len(),
+            }
+        }
+    } catch {
+        std.sys.IoError { path, .. } => .Failed { root, message: "Cannot read $path" },
+        bloodverse.EngineError.BadInput { message } => .Failed { root, message },
+    }
+}
+
+/// What a folder's turn ends with.
+enum Next { Open { root: str }, Stop }
+enum Step { Nothing, Scan, End { next: Next } }
+
+fn do_job(move job: Job, root: str, news: std.sync.Channel<News>) -> Step needs { std.sys.Fs } {
+    match move job {
+        .Stop => .End { next: .Stop }
+        .Open { root: wanted } => .End { next: .Open { root: wanted } }
+        .Rescan => .Scan
+        .Read { path } => { let _ = news.send(.Source { root: root.clone(), preview: bloodverse.read_preview(root, path) }); .Nothing }
+    }
+}
+
+/// Serves a folder whose changes the system reports.
+fn serve_watched(mut session: bloodverse.Session, mut w: watch.Watch, root: str, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) -> Next
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc } {
+    let events: Vec<watch.Event> = []
+    let _ = news.send(scan_once(mut session, root.clone()))
+    while true {
+        let step: Step = .Nothing
+        if move jobs.try_recv() is .Ok(job) { step = do_job(move job, root, news) } else {
+            events.clear()
+            let seen = try { w.next_batch(mut events, LISTEN_MS)? } catch { _ => 0 }
+            let lost: Vec<watch.Overflow> = []
+            w.take_overflow(mut lost)
+            if seen > 0 || !lost.is_empty() { step = .Scan }
+        }
+        match move step {
+            .Nothing => {}
+            .Scan => { let _ = news.send(scan_once(mut session, root.clone())) }
+            .End { next } => return next
+        }
+    }
+    .Stop
+}
+
+fn serve_plain(mut session: bloodverse.Session, root: str, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) -> Next
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let _ = news.send(scan_once(mut session, root.clone()))
+    while true {
+        let job = try { jobs.recv()? } catch { _ => Job.Stop }
+        match do_job(move job, root, news) {
+            .Nothing => {}
+            .Scan => { let _ = news.send(scan_once(mut session, root.clone())) }
+            .End { next } => return next
+        }
+    }
+    .Stop
+}
+
+fn serve(root: str, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, env: Vec<(str, str)>) -> Next
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc } {
+    let opened = try { Option.Some(bloodverse.open_session(root, bloodverse.Limits {}, env)?) } catch { _ => .None }
+    let .Some(session) = move opened else {
+        let _ = news.send(.Failed { root: root.clone(), message: "This folder cannot be opened" })
+        return wait_for_folder(jobs)
+    }
+    // Watching starts before the first scan, so that no change falls between them.
+    let watcher = start_watch(root)
+    let _ = news.send(.Watching { on: watcher.is_some() })
+    match move watcher {
+        .Some(w) => {
+            let next = serve_watched(mut session, mut w, root, jobs, news)
+            watch.Watch.close(move w)
+            next
+        }
+        .None => serve_plain(mut session, root, jobs, news)
+    }
+}
+
+fn wait_for_folder(jobs: std.sync.Channel<Job>) -> Next {
+    while true {
+        match try { jobs.recv()? } catch { _ => Job.Stop } {
+            .Stop => return .Stop
+            .Open { root } => return .Open { root: root.clone() }
+            .Rescan | .Read { .. } => {}
+        }
+    }
+    .Stop
+}
+
+/// Serves one folder after another until told to stop.
+pub fn work(jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, env: Vec<(str, str)>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc } {
+    let next = wait_for_folder(jobs)
+    while next is .Open { root } { next = serve(root.clone(), jobs, news, env) }
+}

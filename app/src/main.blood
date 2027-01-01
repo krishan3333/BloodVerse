@@ -1,0 +1,88 @@
+namespace app
+
+fn read_news(mut s: State, move n: News) {
+    match move n {
+        .Scanned { root, world, changed } => { if root == s.root { s.show(move world, changed) } }
+        .Unchanged { root } => { if root == s.root { s.unchanged() } }
+        .Failed { root, message } => { if root == s.root { s.fail_with(message) } }
+        .Source { root, preview } => { if root == s.root { s.show_source(move preview) } }
+        .Watching { on } => s.watching = on
+    }
+}
+
+fn pick_folder() -> Option<str> needs { ui.desktop.Host } {
+    try {
+        let found = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Open a project folder"), can_choose_files: false, can_choose_directories: true })?
+        if found is .Some(list) { if !list.is_empty() { return .Some(list[0].clone()) } }
+        .None
+    } catch { _ => .None }
+}
+
+/// Saves the graph where the user says. It holds relative paths, and no source text.
+fn export_graph(s: State) -> str needs { ui.desktop.Host, std.sys.Fs } {
+    let .Some(w) = s.world else { return "" }
+    try {
+        let chosen = ui.desktop.save_file(ui.desktop.SaveFileOptions { title: .Some("Export the graph"), default_name: .Some("${w.model.graph.project.name}-graph.json"), allowed_extensions: ["json"] })?
+        let .Some(path) = chosen else { return "" }
+        std.sys.Fs.write(path, std.bytes.of_str(std.json.encode(w.model.graph)))?
+        "Exported to $path"
+    } catch { _ => "The file could not be saved" }
+}
+
+/// Shows the window until it is closed. `folder` is opened at once when it is not empty.
+fn run_window(folder: str, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    // The loop comes round this often to look for news. Nothing is drawn unless something changed.
+    r.set_idle_wait_ms(50)
+    let s = State {}
+    if !folder.is_empty() { s.start(folder) }
+    while r.next(mut s,
+        { s, mut sh =>
+            sh.window(ui.app.MAIN, if s.world is .Some(w) { "${w.model.graph.project.name} - BloodVerse" } else { "BloodVerse" }, 1360.0, 860.0)
+            sh.on_change { info => .Resized { w: info.w, h: info.h } }
+        },
+        { _w, s, mut v => draw(s, mut v) },
+        { mut s, move m, mut c =>
+            update(mut s, move m)
+            if s.focus_search { c.focus(search_id()) }
+        }) {
+        for want in std.mem.replace(mut s.wants, []) {
+            match want {
+                .PickFolder => { if pick_folder() is .Some(root) { s.start(root) } }
+                .Export => s.notice = export_graph(s)
+                .Open { root } => { let _ = jobs.send(.Open { root: root.clone() }) }
+                .Rescan => { let _ = jobs.send(.Rescan) }
+                .Read { path } => { let _ = jobs.send(.Read { path: path.clone() }) }
+            }
+            r.invalidate_all()
+        }
+        for want in std.mem.replace(mut s.wants, []) { if want is .Open { root } { let _ = jobs.send(.Open { root: root.clone() }) } }
+        while move news.try_recv() is .Ok(n) {
+            read_news(mut s, move n)
+            r.invalidate_all()
+            for want in std.mem.replace(mut s.wants, []) { if want is .Read { path } { let _ = jobs.send(.Read { path: path.clone() }) } }
+        }
+    }
+}
+
+fn search_id() -> ui.Id { ui.Id.child(ui.Id.child(ui.Id.child(ui.Id.child(ui.Id.child(ui.Id.root(), "root"), "middle"), "left"), "tools"), "search") }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Live } {
+        let args = std.os.args()
+        let folder = if args.is_empty() { "" } else { args[0].clone() }
+        let env = bloodverse.environment()
+        let jobs = std.sync.Channel.new<Job>(0)
+        let news = std.sync.Channel.new<News>(0)
+        scope {
+            let worker = fork { work(jobs, news, env) }
+            run_window(folder, jobs, news)
+            let _ = jobs.send(.Stop)
+            std.tasks.Task.join_ok(move worker)
+        }
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move news)
+    }
+    0
+}

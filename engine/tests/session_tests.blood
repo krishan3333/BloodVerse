@@ -2,7 +2,7 @@ namespace bloodverse
 
 // These tests run the real Git program in temporary folders.
 
-fn status_of(root: str) -> GitReport needs { std.sys.Process, std.sys.Env, std.sys.Fs } { git_status(find_git("/nowhere-at-all"), root) }
+fn status_of(root: str) -> GitReport needs { std.sys.Process, std.sys.Env, std.sys.Fs } { git_status(find_git("/nowhere-at-all", environment()), root) }
 
 fn run_in(root: str, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError } {
     let all: Vec<str> = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false"]
@@ -123,7 +123,7 @@ test "a session links files, notices every kind of change and ignores none" {
         save(root, "a.ts", "import './b';\nimport './c';")?
         save(root, "b.ts", "export const b = 1")?
         save(root, "secret/.env", "KEY=hidden-value")?
-        let s = open_session(root, Limits {})?
+        let s = open_session(root, Limits {}, environment())?
         let first = s.refresh()?
         let .Some(g) = first.graph else { assert false; return }
         assert g.revision == 1 && g.edges.len() == 1 && g.stats.unresolvedImports == 1

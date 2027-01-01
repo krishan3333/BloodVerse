@@ -1,0 +1,348 @@
+namespace app
+
+// What the window shows, and how each message changes it. Nothing here touches files or the screen:
+// work for outside is left in `wants`, so all of this can be tested without a window.
+
+pub const TOP: f32 = 48.0
+pub const BOTTOM: f32 = 28.0
+pub const LEFT: f32 = 290.0
+pub const RIGHT: f32 = 370.0
+pub const ROW: f32 = 24.0
+pub const CODE_ROW: f32 = 18.0
+/// Above the file list: the search field and the tabs.
+pub const LIST_TOP: f32 = 88.0
+/// Rows an inspector list starts with.
+pub const FIRST_ROWS: u64 = 30
+
+pub enum Want { PickFolder, Export, Open { root: str }, Rescan, Read { path: str } }
+
+pub enum Msg {
+    PickFolder, Rescan, Export, ResetView, Clear, FocusSearch,
+    Search { text: str }, Language { name: str }, Side { ix: u64 }, Paint { ix: u64 }, Arcs,
+    Select { node: u64 }, Toggle { folder: u64 }, Jump { line: u64 }, ShowAll,
+    Hover { at: Option<u64> }, Press { x: f32, y: f32, pan: bool }, Move { x: f32, y: f32 }, Release { x: f32, y: f32 },
+    Turn { dx: f32, dy: f32 }, Zoom { amount: f32 }, ScrollList { dy: f32 }, ScrollSource { dy: f32 },
+    Resized { w: f32, h: f32 },
+}
+
+@derive(Eq)
+pub enum Phase { Empty, Opening { root: str }, Ready, Failed { message: str } }
+
+@derive(Copy, Eq)
+pub enum ListRow { Folder { folder: u64, depth: u64, open: bool }, File { node: u64, depth: u64 }, Deleted { at: u64 } }
+
+/// Everything worked out once per scan.
+pub struct World {
+    pub model: bloodverse.Model,
+    pub city: bloodverse.City,
+    /// The building that stands for each node.
+    pub at: Vec<Option<u64>>,
+    /// The state of each node, and the most serious state in each building.
+    pub marks: Vec<Mark>,
+    pub building_marks: Vec<Mark>,
+    /// Languages by number of files.
+    pub languages: Vec<(str, u64)>,
+    pub git_reason: str,
+    pub milliseconds: u64,
+}
+
+@derive(Copy)
+pub struct Grab { x: f32, y: f32, from_x: f32, from_y: f32, pan: bool, moved: bool = false }
+
+@derive(Copy)
+pub struct Label { pub x: f32, pub y: f32, pub folder: u64, pub strong: bool }
+
+pub struct State {
+    pub phase: Phase = .Empty,
+    pub root: str = "",
+    pub world: Option<World> = .None,
+    pub busy: bool = false,
+    pub watching: bool = false,
+    pub notice: str = "",
+    pub w: f32 = 1360.0,
+    pub h: f32 = 860.0,
+    pub camera: bloodverse.Camera = bloodverse.Camera {},
+    pub selected: Option<u64> = .None,
+    pub reach: Vec<bloodverse.Reach> = [],
+    pub depth: Vec<u64> = [],
+    pub hover: Option<u64> = .None,
+    pub grab: Option<Grab> = .None,
+    pub search: str = "",
+    pub language: str = "",
+    pub side: u64 = 0,
+    pub paint: u64 = 0,
+    pub arcs: bool = false,
+    pub show_all: bool = false,
+    pub open: Set<str> = Set.new(),
+    pub rows: Vec<ListRow> = [],
+    pub list: ui.VList = new_list(0, ROW, 400.0),
+    pub preview: Option<bloodverse.Preview> = .None,
+    pub source: ui.VList = new_list(0, CODE_ROW, 300.0),
+    pub mark_line: u64 = 0,
+    pub mesh: Vec<ui.engine.TriInst> = [],
+    pub labels: Vec<Label> = [],
+    pub wants: Vec<Want> = [],
+    pub focus_search: bool = false,
+}
+
+pub fn new_list(count: u64, row: f32, view: f32) -> ui.VList {
+    ui.VList.from(count + 1, 0, Vec.filled(count, ui.engine.units(row)), Vec.filled(count, false), std.f32.max(view, row), row * 4.0)
+}
+
+pub fn State.pane_w(s: State) -> f32 { std.f32.max(120.0, s.w - LEFT - RIGHT) }
+pub fn State.pane_h(s: State) -> f32 { std.f32.max(120.0, s.h - TOP - BOTTOM) }
+pub fn State.source_h(s: State) -> f32 { std.f32.max(80.0, s.pane_h() * 0.45) }
+pub fn State.lens(s: State) -> bloodverse.Lens { s.camera.lens(s.pane_w(), s.pane_h()) }
+
+pub fn git_of(n: bloodverse.Node) -> str { n.gitStatus.clone() ?? "" }
+pub fn language_of(n: bloodverse.Node) -> str { n.language.clone() ?? "unknown" }
+
+/// Works out everything the window needs from a scan. Runs in the background.
+pub fn make_world(move graph: bloodverse.Graph, move git_reason: str, milliseconds: u64) -> World {
+    let model = bloodverse.Model.from_graph(move graph)
+    let city = bloodverse.layout_city(model, bloodverse.BUDGET)
+    let at = bloodverse.buildings_by_node(model, city)
+    let marks: Vec<Mark> = []
+    let building_marks: Vec<Mark> = Vec.filled(city.buildings.len(), Mark.Nothing)
+    let counts: Map<str, u64> = Map.new()
+    for i in 0..model.graph.nodes.len() {
+        let file = model.graph.nodes[i].kind == "file"
+        let mark = if file { mark_of(git_of(model.graph.nodes[i]), !model.problems[i].is_empty()) } else { Mark.Nothing }
+        marks.push(mark)
+        if at[i] is .Some(b) { if mark.rank() > building_marks[b].rank() { building_marks[b] = mark } }
+        if file {
+            let name = language_of(model.graph.nodes[i])
+            let before = counts.lookup(name) ?? 0
+            counts.insert(name, before + 1)
+        }
+    }
+    let languages: Vec<(str, u64)> = [(k.clone(), counts.lookup(k) ?? 0) for k in counts.keys_view()]
+    languages.sort_by({ (a: (str, u64), b: (str, u64)) -> Ordering => if a.1 != b.1 { b.1.cmp(a.1) } else { a.0.cmp(b.0) } })
+    World { model, city, at, marks, building_marks, languages, git_reason, milliseconds }
+}
+
+/// Shows a finished scan. The view, the open folders and the selection stay as they were.
+pub fn State.show(mut s: State, move world: World, changed: u64) {
+    let kept: str = if s.world is .Some(w) { if s.selected is .Some(n) { w.model.graph.nodes[n].path.clone() } else { "" } } else { "" }
+    let fresh = s.world.is_none()
+    let found = world.model.find(kept)
+    if fresh { s.camera = bloodverse.Camera.showing(world.city, s.pane_w(), s.pane_h()) }
+    s.notice = if changed > 0 { "${plural(changed, "file", "files")} changed" } else { "" }
+    if !kept.is_empty() && found.is_none() { s.notice = "$kept was deleted" }
+    s.world = .Some(move world)
+    s.phase = .Ready
+    s.busy = false
+    s.hover = .None
+    s.selected = .None
+    s.reach = []
+    s.depth = []
+    if found is .Some(n) { s.select(n) } else { s.preview = .None }
+    s.fill_list()
+    s.redraw()
+}
+
+/// A scan found nothing new.
+pub fn State.unchanged(mut s: State) { s.busy = false; s.notice = "No changes" }
+
+pub fn State.fail_with(mut s: State, message: str) {
+    s.busy = false
+    if s.world.is_some() { s.notice = message.clone() } else { s.phase = .Failed { message: message.clone() } }
+}
+
+pub fn State.start(mut s: State, root: str) {
+    s.root = root.clone()
+    s.world = .None
+    s.selected = .None
+    s.hover = .None
+    s.preview = .None
+    s.search = ""
+    s.language = ""
+    s.notice = ""
+    s.reach = []
+    s.depth = []
+    s.rows = []
+    s.open = Set.new()
+    s.busy = true
+    s.phase = .Opening { root: root.clone() }
+    s.wants.push(.Open { root: root.clone() })
+    s.redraw()
+}
+
+pub fn State.select(mut s: State, node: u64) {
+    let .Some(w) = s.world else { return }
+    let path = w.model.graph.nodes[node].path.clone()
+    let reach = w.model.reach(node)
+    let depth: Vec<u64> = Vec.filled(w.model.graph.nodes.len(), 0u64)
+    for r in reach { depth[r.node] = r.depth }
+    let parents: Vec<str> = []
+    let up = bloodverse.parent_of(path)
+    while !up.is_empty() { parents.push(up.clone()); up = bloodverse.parent_of(up) }
+    s.reach = reach
+    s.depth = depth
+    s.selected = .Some(node)
+    s.show_all = false
+    s.mark_line = 0
+    for p in move parents { s.open.insert(p.clone()) }
+    s.wants.push(.Read { path })
+}
+
+fn State.clear_selection(mut s: State) {
+    s.selected = .None
+    s.reach = []
+    s.depth = []
+    s.preview = .None
+}
+
+pub fn State.show_source(mut s: State, move p: bloodverse.Preview) {
+    let .Some(w) = s.world else { return }
+    let .Some(n) = s.selected else { return }
+    // An answer for a file that is no longer selected is dropped.
+    if w.model.graph.nodes[n].path != p.path { return }
+    s.source = new_list(p.lines.len(), CODE_ROW, s.source_h() - 30.0)
+    s.preview = .Some(move p)
+    if s.mark_line > 0 { s.jump(s.mark_line) }
+}
+
+fn State.jump(mut s: State, line: u64) {
+    s.mark_line = line
+    let above = if line > 4 { line - 4 } else { 0 }
+    let _ = s.source.scroll_to(ui.engine.units(above.to_f32() * CODE_ROW))
+}
+
+/// Whether a file passes the search text and the chosen language.
+pub fn State.matches(s: State, n: bloodverse.Node, needle: str) -> bool {
+    (s.language.is_empty() || language_of(n) == s.language) && (needle.is_empty() || std.text.ascii_lower_str(n.path).contains(needle))
+}
+
+pub fn State.needle(s: State) -> str { std.text.ascii_lower_str(s.search.trim()) }
+pub fn State.filtering(s: State) -> bool { !s.language.is_empty() || !s.search.trim().is_empty() }
+
+fn add_folder_rows(m: bloodverse.Model, open: Set<str>, folder: u64, depth: u64, mut rows: Vec<ListRow>) {
+    for f in m.folders[folder].folders {
+        let is_open = open.contains(m.folders[f].path)
+        rows.push(.Folder { folder: f, depth, open: is_open })
+        if is_open { add_folder_rows(m, open, f, depth + 1, mut rows) }
+    }
+    for n in m.folders[folder].files { rows.push(.File { node: n, depth }) }
+}
+
+/// Lists the files for the left side, and brings the selected one into view.
+pub fn State.fill_list(mut s: State) {
+    let rows: Vec<ListRow> = []
+    if s.world is .Some(w) {
+        let needle = s.needle()
+        if s.side == 1 {
+            for n in 0..w.marks.len() {
+                if w.marks[n] != Mark.Nothing && s.matches(w.model.graph.nodes[n], needle) { rows.push(.File { node: n, depth: 0 }) }
+            }
+            for i in 0..w.model.graph.deletedPaths.len() {
+                if s.language.is_empty() && std.text.ascii_lower_str(w.model.graph.deletedPaths[i]).contains(needle) { rows.push(.Deleted { at: i }) }
+            }
+        } else if s.filtering() {
+            for n in 0..w.marks.len() {
+                if w.model.graph.nodes[n].kind == "file" && s.matches(w.model.graph.nodes[n], needle) { rows.push(.File { node: n, depth: 0 }) }
+            }
+        } else { add_folder_rows(w.model, s.open, 0, 0, mut rows) }
+    }
+    let before = s.list.offset()
+    let view = s.pane_h() - LIST_TOP
+    let fresh = new_list(rows.len(), ROW, view)
+    let _ = fresh.scroll_to(before)
+    if s.selected is .Some(n) {
+        for i in 0..rows.len() {
+            let is_it = match rows[i] { .File { node, .. } => node == n, _ => false }
+            if !is_it { continue }
+            let top = ui.engine.units(i.to_f32() * ROW)
+            if top < fresh.offset() || top > fresh.offset() + ui.engine.units(view - ROW) {
+                let _ = fresh.scroll_to(std.num.max(0i64, top - ui.engine.units(view / 3.0)))
+            }
+        }
+    }
+    s.rows = rows
+    s.list = fresh
+}
+
+/// The building under a point of the city pane.
+pub fn State.pick(s: State, x: f32, y: f32) -> Option<u64> {
+    let .Some(w) = s.world else { return .None }
+    s.lens().pick(w.city, x, y)
+}
+
+/// A click on a building: a file is selected, a cluster opens its folder in the list.
+fn State.click(mut s: State, x: f32, y: f32) {
+    let .Some(b) = s.pick(x, y) else { s.clear_selection(); return }
+    let .Some(w) = s.world else { return }
+    match w.city.buildings[b].what {
+        .File { node } => s.select(node)
+        .Cluster { folder } | .More { folder } => {
+            let at = w.model.folders[folder].path.clone()
+            s.clear_selection()
+            s.side = 0
+            while !at.is_empty() { s.open.insert(at.clone()); at = bloodverse.parent_of(at) }
+        }
+    }
+    s.fill_list()
+}
+
+pub fn update(mut s: State, move m: Msg) {
+    s.focus_search = false
+    match move m {
+        .PickFolder => { s.wants.push(.PickFolder); return }
+        .Export => { if s.world.is_some() { s.wants.push(.Export) }; return }
+        .Rescan => { if !s.root.is_empty() && !s.busy { s.busy = true; s.notice = ""; s.wants.push(.Rescan) }; return }
+        .FocusSearch => { s.focus_search = true; return }
+        .ScrollList { dy } => { let _ = s.list.scroll_by(dy); return }
+        .ScrollSource { dy } => { let _ = s.source.scroll_by(dy); return }
+        .Jump { line } => { s.jump(line); return }
+        .ShowAll => { s.show_all = true; return }
+        .Hover { at } => { s.hover = at; return }
+        .Press { x, y, pan } => { s.grab = .Some(Grab { x, y, from_x: x, from_y: y, pan }); return }
+        .ResetView => { if s.world is .Some(w) { s.camera = bloodverse.Camera.showing(w.city, s.pane_w(), s.pane_h()) } }
+        .Clear => { if s.selected.is_some() { s.clear_selection() } else { s.search = ""; s.language = "" }; s.fill_list() }
+        .Search { text } => { s.search = text; s.fill_list() }
+        .Language { name } => { s.language = if s.language == name { "" } else { name }; s.fill_list() }
+        .Side { ix } => { s.side = ix; s.fill_list(); return }
+        .Paint { ix } => s.paint = ix
+        .Arcs => s.arcs = !s.arcs
+        .Toggle { folder } => {
+            if s.world is .Some(w) {
+                let path = w.model.folders[folder].path.clone()
+                if s.open.contains(path) { s.open.remove(path) } else { s.open.insert(path) }
+            }
+            s.fill_list()
+            return
+        }
+        .Select { node } => {
+            s.select(node)
+            s.fill_list()
+            if s.world is .Some(w) { if w.at[node] is .Some(b) { s.camera.look_at(w.city.buildings[b]) } }
+        }
+        .Move { x, y } => {
+            let .Some(g) = s.grab else { return }
+            let far = (x - g.from_x).abs() + (y - g.from_y).abs() > 4.0
+            if !g.moved && !far { return }
+            let height = s.pane_h()
+            if s.world is .Some(w) { if g.pan { s.camera.pan(x - g.x, y - g.y, height, w.city) } else { s.camera.turn(x - g.x, y - g.y) } }
+            s.grab = .Some(Grab { x, y, from_x: g.from_x, from_y: g.from_y, pan: g.pan, moved: true })
+            s.hover = .None
+        }
+        .Release { x, y } => {
+            let .Some(g) = s.grab else { return }
+            s.grab = .None
+            if !g.moved && !g.pan { s.click(x, y) }
+        }
+        .Turn { dx, dy } => s.camera.turn(dx, dy)
+        .Zoom { amount } => { if s.world is .Some(w) { s.camera.zoom(amount, w.city) } }
+        .Resized { w, h } => {
+            if w == s.w && h == s.h { return }
+            s.w = w
+            s.h = h
+            s.fill_list()
+            let at = s.source.offset()
+            let lines: u64 = if s.preview is .Some(p) { p.lines.len() } else { 0 }
+            s.source = new_list(lines, CODE_ROW, s.source_h() - 30.0)
+            let _ = s.source.scroll_to(at)
+        }
+    }
+    s.redraw()
+}

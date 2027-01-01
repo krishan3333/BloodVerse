@@ -1,0 +1,73 @@
+namespace bloodverse
+
+fn near_to(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+
+test "the middle of the view is the point looked at, and right is right" {
+    let l = (Camera { x: 3.0, z: 4.0, yaw: 0.0 }).lens(800.0, 600.0)
+    let .Some(p) = l.point(Vec3 { x: 3.0, y: 0.0, z: 4.0 }) else { assert false; return }
+    assert near_to(p.0, 400.0) && near_to(p.1, 300.0)
+    let .Some(q) = l.point(Vec3 { x: 5.0, y: 0.0, z: 4.0 }) else { assert false; return }
+    let .Some(r) = l.point(Vec3 { x: 3.0, y: 2.0, z: 4.0 }) else { assert false; return }
+    assert q.0 > 400.0 && near_to(q.1, 300.0) && r.1 < 300.0 && near_to(r.0, 400.0)
+    assert l.point(Vec3 { x: 3.0, y: 90.0, z: 400.0 }).is_none()
+}
+
+test "shapes that pass the eye are cut, and ones behind it vanish" {
+    let l = (Camera { yaw: 0.0, pitch: 0.2, distance: 5.0 }).lens(800.0, 600.0)
+    let out: Vec<f32> = []
+    l.quad(Vec3 { x: -50.0, y: 0.0, z: -50.0 }, Vec3 { x: 50.0, y: 0.0, z: -50.0 }, Vec3 { x: 50.0, y: 0.0, z: 50.0 }, Vec3 { x: -50.0, y: 0.0, z: 50.0 }, mut out)
+    assert out.len() == 8
+    for v in out { assert v.is_finite() }
+    l.quad(Vec3 { x: -1.0, y: 0.0, z: 50.0 }, Vec3 { x: 1.0, y: 0.0, z: 50.0 }, Vec3 { x: 1.0, y: 0.0, z: 60.0 }, Vec3 { x: -1.0, y: 0.0, z: 60.0 }, mut out)
+    assert out.is_empty()
+}
+
+test "picking finds the building in front, from every side" {
+    let m = model_of(many(6, 30))?
+    let c = layout_city(m, 120)
+    for turn in 0..12u64 {
+        let cam = Camera { yaw: turn.to_f32() * 0.53, pitch: 0.3 + (turn % 4).to_f32() * 0.3, distance: 60.0 }
+        let l = cam.lens(900.0, 700.0)
+        for i in 0..c.buildings.len() {
+            let b = c.buildings[i]
+            let .Some(p) = l.point(Vec3 { x: b.x, y: b.height, z: b.z }) else { continue }
+            let .Some(hit) = l.pick(c, p.0, p.1) else { assert false; continue }
+            if hit == i { continue }
+            // Only a building closer to the eye may be found instead.
+            let h = c.buildings[hit]
+            let far = (b.x - l.eye.x) * (b.x - l.eye.x) + (b.z - l.eye.z) * (b.z - l.eye.z)
+            assert (h.x - l.eye.x) * (h.x - l.eye.x) + (h.z - l.eye.z) * (h.z - l.eye.z) < far + h.width * 4.0
+        }
+        assert l.pick(c, -90000.0, 350.0).is_none()
+    }
+}
+
+test "buildings are drawn furthest first, and each one once" {
+    let c = layout_city(model_of(many(7, 40))?, 150)
+    for turn in 0..16u64 {
+        let l = (Camera { yaw: turn.to_f32() * 0.41, pitch: 0.5, distance: 30.0, x: 4.0, z: -3.0 }).lens(900.0, 700.0)
+        let order = paint_order(c, l.eye)
+        let place: Vec<u64> = Vec.filled(c.buildings.len(), 99999u64)
+        for i in 0..order.len() { assert place[order[i]] == 99999; place[order[i]] = i }
+        assert order.len() == c.buildings.len()
+        // A building may hide another only if some straight gap has the eye on its own side.
+        for i in 0..order.len() { for j in 0..i {
+            let (back, front) = (c.buildings[order[j]], c.buildings[order[i]])
+            let (hb, hf) = (back.width / 2.0, front.width / 2.0)
+            let hides = (back.x + hb <= front.x - hf && l.eye.x <= back.x + hb) || (back.x - hb >= front.x + hf && l.eye.x >= back.x - hb)
+            let hides_z = (back.z + hb <= front.z - hf && l.eye.z <= back.z + hb) || (back.z - hb >= front.z + hf && l.eye.z >= back.z - hb)
+            let apart_x = back.x + hb <= front.x - hf || back.x - hb >= front.x + hf
+            let apart_z = back.z + hb <= front.z - hf || back.z - hb >= front.z + hf
+            assert !((hides || !apart_x) && (hides_z || !apart_z))
+        } }
+    }
+}
+
+test "the camera stays above the ground and near the city" {
+    let city = layout_city(model_of(many(3, 9))?, BUDGET)
+    let c = Camera.showing(city, 900.0, 700.0)
+    for i in 0..200u64 { c.turn(40.0, if i < 100 { 50.0 } else { -50.0 }); c.zoom(1.0, city); c.pan(500.0, -500.0, 700.0, city) }
+    assert c.pitch >= LOWEST && c.pitch <= HIGHEST && c.x.abs() <= city.width && c.z.abs() <= city.length && c.distance < 500.0
+    for _ in 0..200u64 { c.zoom(-1.0, city) }
+    assert c.distance == 3.0
+}

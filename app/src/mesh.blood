@@ -1,0 +1,192 @@
+namespace app
+
+// Turns the city into flat triangles, furthest first. The window library has no depth buffer.
+
+/// Import lines drawn at most.
+const MOST_ARCS: u64 = 400
+const ARC_STEPS: u64 = 18
+const MOST_LABELS: u64 = 24
+
+fn push_triangle(mut out: Vec<ui.engine.TriInst>, p: (f32, f32), q: (f32, f32), r: (f32, f32), c: ui.Color, flags: u32) {
+    out.push(ui.engine.tri_solid(p.0, p.1, q.0, q.1, r.0, r.1, c, 1.0, ui.engine.NO_CLIP, flags))
+}
+
+/// A flat shape from its corners. Inner edges are not softened, so no seams show.
+fn push_shape(mut out: Vec<ui.engine.TriInst>, p: Vec<f32>, c: ui.Color) {
+    let n = p.len() / 2
+    if n < 3 { return }
+    for i in 1..n - 1 {
+        let inner: u32 = (if i > 1 { ui.engine.TRI_SHARP_AB } else { 0u32 }) | (if i + 2 < n { ui.engine.TRI_SHARP_CA } else { 0u32 })
+        push_triangle(mut out, (p[0], p[1]), (p[i * 2], p[i * 2 + 1]), (p[i * 2 + 2], p[i * 2 + 3]), c, inner)
+    }
+}
+
+fn at(x: f32, y: f32, z: f32) -> bloodverse.Vec3 { bloodverse.Vec3 { x, y, z } }
+
+fn push_box(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, b: bloodverse.Building, c: Ink, mut points: Vec<f32>) {
+    let half = b.width / 2.0
+    let (x0, x1, z0, z1, h) = (b.x - half, b.x + half, b.z - half, b.z + half, b.height)
+    if l.eye.x > x1 || l.eye.x < x0 {
+        let x = if l.eye.x > x1 { x1 } else { x0 }
+        l.quad(at(x, 0.0, z0), at(x, 0.0, z1), at(x, h, z1), at(x, h, z0), mut points)
+        push_shape(mut out, points, c.times(0.7).color())
+    }
+    if l.eye.z > z1 || l.eye.z < z0 {
+        let z = if l.eye.z > z1 { z1 } else { z0 }
+        l.quad(at(x0, 0.0, z), at(x1, 0.0, z), at(x1, h, z), at(x0, h, z), mut points)
+        push_shape(mut out, points, c.times(0.5).color())
+    }
+    if l.eye.y > h {
+        l.quad(at(x0, h, z0), at(x1, h, z0), at(x1, h, z1), at(x0, h, z1), mut points)
+        push_shape(mut out, points, c.color())
+    }
+}
+
+/// A sign above a building: a triangle for new, a disc for modified, a diamond for a problem.
+fn push_mark(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, mark: Mark) {
+    for ring in 0..2u64 {
+        let r: f32 = if ring == 0 { 7.0 } else { 5.0 }
+        let c = if ring == 0 { ink(SKY).color() } else { ink(mark.ink()).color() }
+        match mark {
+            .Nothing => {}
+            .Added => push_triangle(mut out, (x, y - r * 1.15), (x + r * 1.05, y + r * 0.75), (x - r * 1.05, y + r * 0.75), c, 0u32)
+            .Problem => push_shape(mut out, [x, y - r * 1.2, x + r, y, x, y + r * 1.2, x - r, y], c)
+            .Modified => {
+                let p: Vec<f32> = []
+                for k in 0..10u64 {
+                    let a = k.to_f32() * 0.6283185
+                    p.push(x + a.cos() * r)
+                    p.push(y + a.sin() * r)
+                }
+                push_shape(mut out, p, c)
+            }
+        }
+    }
+}
+
+/// A curve from the importing building to the imported one, with an arrow at the end.
+fn push_arc(mut out: Vec<ui.engine.TriInst>, l: bloodverse.Lens, a: bloodverse.Building, b: bloodverse.Building, c: Ink, alpha: f32) {
+    let (dx, dz) = (b.x - a.x, b.z - a.z)
+    let top = std.f32.max(a.height, b.height) * 1.6 + 1.0 + (dx * dx + dz * dz).sqrt() * 0.45
+    let from: Option<(f32, f32, f32)> = .None
+    let tail: (f32, f32) = (0.0f32, 0.0f32)
+    for k in 0..ARC_STEPS + 1 {
+        let t = k.to_f32() / ARC_STEPS.to_f32()
+        let (p, q, r) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t)
+        let here = l.point(at(a.x + dx * t, a.height * p + top * q + b.height * r, a.z + dz * t))
+        if here is .Some(e) { if from is .Some(s) {
+            let (ux, uy) = (e.0 - s.0, e.1 - s.1)
+            let len = (ux * ux + uy * uy).sqrt()
+            if len > 0.01 {
+                let (nx, ny) = (0.0 - uy / len * 0.9, ux / len * 0.9)
+                let ink_here = c.color(alpha * (0.3 + 0.7 * t))
+                push_triangle(mut out, (s.0 + nx, s.1 + ny), (e.0 + nx, e.1 + ny), (e.0 - nx, e.1 - ny), ink_here, ui.engine.TRI_SHARP_CA)
+                push_triangle(mut out, (s.0 + nx, s.1 + ny), (e.0 - nx, e.1 - ny), (s.0 - nx, s.1 - ny), ink_here, ui.engine.TRI_SHARP_AB)
+                tail = (ux / len, uy / len)
+            }
+        } }
+        from = here
+    }
+    if from is .Some(e) {
+        let (ux, uy) = tail
+        push_triangle(mut out, (e.0, e.1), (e.0 - ux * 9.0 - uy * 4.5, e.1 - uy * 9.0 + ux * 4.5), (e.0 - ux * 9.0 + uy * 4.5, e.1 - uy * 9.0 - ux * 4.5), c.color(alpha), 0u32)
+    }
+}
+
+/// The colour of a building before light falls on it.
+fn State.building_ink(s: State, w: World, b: u64, needle: str) -> Ink {
+    let what = w.city.buildings[b].what
+    let plain = match what {
+        .File { node } => if s.paint == 0 { ink(language_ink(language_of(w.model.graph.nodes[node]))) } else { ink(0x59636f) },
+        .Cluster { .. } | .More { .. } => ink(0x56616e),
+    }
+    if s.paint == 1 && w.building_marks[b] != Mark.Nothing { plain = ink(w.building_marks[b].ink()) }
+    let faded = plain.toward(ink(0x232a33), 0.78)
+    if s.selected is .Some(chosen) {
+        if w.at[chosen] == Option.Some(b) { return ink(0xf4f7fa) }
+        let .File { node } = what else { return faded }
+        if s.depth[node] > 0 { return if s.depth[node] == 1 { ink(INCOMING) } else { ink(INCOMING).toward(ink(0x232a33), 0.45) } }
+        for e in w.model.out_edges[chosen] { if w.model.target_of(e) == node { return ink(ACCENT) } }
+        return faded
+    }
+    if s.filtering() {
+        let hit = match what { .File { node } => s.matches(w.model.graph.nodes[node], needle), .Cluster { .. } | .More { .. } => false }
+        if !hit { return faded }
+    }
+    plain
+}
+
+/// The imports to draw: those of the selected file, or all of them when asked.
+fn State.arc_list(s: State, w: World) -> Vec<(u64, Ink)> {
+    let out: Vec<(u64, Ink)> = []
+    if s.selected is .Some(n) {
+        for e in w.model.out_edges[n] { out.push((e, ink(ACCENT))) }
+        for e in w.model.in_edges[n] { out.push((e, ink(INCOMING))) }
+    } else if s.arcs { for e in 0..w.model.graph.edges.len() { out.push((e, ink(ACCENT))) } }
+    if out.len() > MOST_ARCS { out.truncate(MOST_ARCS) }
+    out
+}
+
+/// Builds the picture again after the view, the data or the selection changed.
+pub fn State.redraw(mut s: State) {
+    let out = std.mem.replace(mut s.mesh, [])
+    out.clear()
+    let labels: Vec<Label> = []
+    if s.world is .Some(w) {
+        let l = s.lens()
+        let points: Vec<f32> = []
+        for d in w.city.districts {
+            let (hx, hz) = (d.width / 2.0, d.length / 2.0)
+            l.quad(at(d.x - hx, 0.0, d.z - hz), at(d.x + hx, 0.0, d.z - hz), at(d.x + hx, 0.0, d.z + hz), at(d.x - hx, 0.0, d.z + hz), mut points)
+            let step = std.f32.min(d.depth.to_f32(), 6.0) * 0.1
+            push_shape(mut out, points, ink(0x1c222a).toward(ink(0x4a5665), step).color())
+        }
+        let needle = s.needle()
+        for b in bloodverse.paint_order(w.city, l.eye) {
+            let c = s.building_ink(w, b, needle)
+            push_box(mut out, l, w.city.buildings[b], if s.hover == Option.Some(b) { c.toward(ink(0xffffff), 0.35) } else { c }, mut points)
+        }
+        for b in 0..w.city.buildings.len() {
+            if w.building_marks[b] == Mark.Nothing { continue }
+            let h = w.city.buildings[b]
+            if l.point(at(h.x, h.height, h.z)) is .Some(p) { if p.2 > 5.0 { push_mark(mut out, p.0, p.1 - 10.0, w.building_marks[b]) } }
+        }
+        let arcs = s.arc_list(w)
+        let alpha: f32 = if arcs.len() > 60 { 0.45 } else { 0.95 }
+        for a in arcs {
+            let .Some(from) = w.at[w.model.source_of(a.0)] else { continue }
+            let .Some(to) = w.at[w.model.target_of(a.0)] else { continue }
+            if from != to { push_arc(mut out, l, w.city.buildings[from], w.city.buildings[to], a.1, alpha) }
+        }
+        labels = place_labels(w, l, s.pane_w(), s.pane_h())
+    }
+    s.mesh = out
+    s.labels = labels
+}
+
+/// District names on their nearest edge, larger districts first. Names never cover each other.
+fn place_labels(w: World, l: bloodverse.Lens, width: f32, height: f32) -> Vec<Label> {
+    let order: Vec<u64> = [i for i in 0..w.city.districts.len() if w.city.districts[i].depth > 0]
+    order.sort_by({ (a: u64, b: u64) -> Ordering =>
+        let (p, q) = (w.city.districts[a], w.city.districts[b])
+        if p.depth != q.depth { p.depth.cmp(q.depth) } else if p.width * p.length > q.width * q.length { .Less } else if p.width * p.length < q.width * q.length { .Greater } else { a.cmp(b) }
+    })
+    let out: Vec<Label> = []
+    let taken: Vec<(f32, f32, f32)> = []
+    for i in order {
+        if out.len() >= MOST_LABELS { break }
+        let d = w.city.districts[i]
+        let front = if l.eye.z > d.z { d.z + d.length / 2.0 } else { d.z - d.length / 2.0 }
+        let .Some(p) = l.point(at(d.x, 0.0, front)) else { continue }
+        let name = w.model.folders[d.folder].name.len().to_f32() * 7.0 + 14.0
+        if p.2 * d.width < name * 0.8 { continue }
+        let (x, y) = (p.0 - name / 2.0, p.1 - 9.0)
+        if x < 4.0 || y < 4.0 || x + name > width - 4.0 || y > height - 24.0 { continue }
+        let free = true
+        for t in taken { if x < t.0 + t.2 && t.0 < x + name && (y - t.1).abs() < 19.0 { free = false } }
+        if !free { continue }
+        taken.push((x, y, name))
+        out.push(Label { x, y, folder: d.folder, strong: d.depth == 1 })
+    }
+    out
+}

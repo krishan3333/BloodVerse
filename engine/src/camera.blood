@@ -1,0 +1,166 @@
+namespace bloodverse
+
+// The perspective view of the city. `y` is up, and the camera circles a point on the ground.
+
+@derive(Copy)
+pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }
+
+@derive(Copy)
+pub struct Camera { pub x: f32 = 0.0, pub z: f32 = 0.0, pub yaw: f32 = 0.6, pub pitch: f32 = 0.75, pub distance: f32 = 40.0 }
+
+/// A camera looking into a view of a given size, ready to project points.
+@derive(Copy)
+pub struct Lens { pub eye: Vec3, right: Vec3, up: Vec3, ahead: Vec3, scale: f32, middle_x: f32, middle_y: f32 }
+
+/// Nothing closer to the eye than this is drawn.
+const NEAR: f32 = 0.1
+/// 1 / tan(45° / 2).
+const ZOOM: f32 = 2.4142137
+const LOWEST: f32 = 0.12
+const HIGHEST: f32 = 1.5
+
+fn dot(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+fn minus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+fn between(v: f32, low: f32, high: f32) -> f32 { std.f32.max(low, std.f32.min(high, v)) }
+
+pub fn Camera.lens(c: Camera, width: f32, height: f32) -> Lens {
+    let (sy, cy, sp, cp) = (c.yaw.sin(), c.yaw.cos(), c.pitch.sin(), c.pitch.cos())
+    Lens {
+        eye: Vec3 { x: c.x + c.distance * sy * cp, y: c.distance * sp, z: c.z + c.distance * cy * cp },
+        right: Vec3 { x: cy, y: 0.0, z: 0.0 - sy },
+        up: Vec3 { x: 0.0 - sy * sp, y: cp, z: 0.0 - cy * sp },
+        ahead: Vec3 { x: 0.0 - sy * cp, y: 0.0 - sp, z: 0.0 - cy * cp },
+        scale: std.f32.max(height, 1.0) / 2.0 * ZOOM, middle_x: width / 2.0, middle_y: height / 2.0,
+    }
+}
+
+/// The camera that shows the whole city in a view of this shape.
+pub fn Camera.showing(city: City, width: f32, height: f32) -> Camera {
+    let across = (city.width * city.width + city.length * city.length).sqrt()
+    let narrow = std.f32.min(1.0, std.f32.max(width, 1.0) / std.f32.max(height, 1.0))
+    Camera { distance: std.f32.max(6.0, across * 1.15 / narrow) }
+}
+
+pub fn Camera.turn(mut c: Camera, dx: f32, dy: f32) {
+    c.yaw -= dx * 0.006
+    c.pitch = between(c.pitch + dy * 0.006, LOWEST, HIGHEST)
+}
+
+/// Moves over the ground so that it follows the pointer, and keeps the city within reach.
+pub fn Camera.pan(mut c: Camera, dx: f32, dy: f32, height: f32, city: City) {
+    let step = c.distance * 2.0 / ZOOM / std.f32.max(height, 1.0)
+    let (sy, cy) = (c.yaw.sin(), c.yaw.cos())
+    let (right, back) = (dx * step, dy * step / std.f32.max(c.pitch.sin(), 0.3))
+    c.x = between(c.x - right * cy - back * sy, 0.0 - city.width, city.width)
+    c.z = between(c.z + right * sy - back * cy, 0.0 - city.length, city.length)
+}
+
+/// `amount` above zero moves away.
+pub fn Camera.zoom(mut c: Camera, amount: f32, city: City) {
+    c.distance = between(c.distance * between(amount, -2.0, 2.0).exp(), 3.0, std.f32.max(city.width, city.length) * 3.0 + 20.0)
+}
+
+/// Looks at one building, without changing the direction.
+pub fn Camera.look_at(mut c: Camera, b: Building) {
+    c.x = b.x
+    c.z = b.z
+    c.distance = std.f32.min(c.distance, 14.0 + b.height * 2.0)
+}
+
+fn Lens.to_view(l: Lens, p: Vec3) -> Vec3 {
+    let d = minus(p, l.eye)
+    Vec3 { x: dot(d, l.right), y: dot(d, l.up), z: dot(d, l.ahead) }
+}
+
+fn Lens.push_point(l: Lens, v: Vec3, mut out: Vec<f32>) {
+    out.push(l.middle_x + v.x / v.z * l.scale)
+    out.push(l.middle_y - v.y / v.z * l.scale)
+}
+
+/// Where a point appears, and how many view points one unit takes there. `.None` behind the eye.
+pub fn Lens.point(l: Lens, p: Vec3) -> Option<(f32, f32, f32)> {
+    let v = l.to_view(p)
+    if v.z < NEAR { return .None }
+    .Some((l.middle_x + v.x / v.z * l.scale, l.middle_y - v.y / v.z * l.scale, l.scale / v.z))
+}
+
+/// Writes the corners of a flat four-sided shape as `x, y, x, y, ..`, cut where it passes the eye.
+pub fn Lens.quad(l: Lens, a: Vec3, b: Vec3, c: Vec3, d: Vec3, mut out: Vec<f32>) {
+    out.clear()
+    let v = [l.to_view(a), l.to_view(b), l.to_view(c), l.to_view(d)]
+    for i in 0..4u64 {
+        let (p, q) = (v[i], v[(i + 1) % 4])
+        if p.z >= NEAR { l.push_point(p, mut out) }
+        if (p.z >= NEAR) != (q.z >= NEAR) {
+            let t = (NEAR - p.z) / (q.z - p.z)
+            l.push_point(Vec3 { x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t, z: NEAR }, mut out)
+        }
+    }
+}
+
+/// The part of a line that is before the eye, or `.None`.
+pub fn Lens.line(l: Lens, a: Vec3, b: Vec3) -> Option<(f32, f32, f32, f32)> {
+    let .Some(p) = l.point(a) else { return .None }
+    let .Some(q) = l.point(b) else { return .None }
+    .Some((p.0, p.1, q.0, q.1))
+}
+
+/// How far along `d` from `e` the range `low..high` starts and ends.
+fn slab(e: f32, d: f32, low: f32, high: f32) -> (f32, f32) {
+    if d.abs() < 0.0000001 { return if e >= low && e <= high { (-1000000.0f32, 1000000.0f32) } else { (1.0f32, 0.0f32) } }
+    let (a, b) = ((low - e) / d, (high - e) / d)
+    if a < b { (a, b) } else { (b, a) }
+}
+
+/// The building seen at a point of the view.
+pub fn Lens.pick(l: Lens, city: City, x: f32, y: f32) -> Option<u64> {
+    let (rx, ry) = ((x - l.middle_x) / l.scale, (l.middle_y - y) / l.scale)
+    let d = Vec3 {
+        x: l.ahead.x + l.right.x * rx + l.up.x * ry, y: l.ahead.y + l.right.y * rx + l.up.y * ry, z: l.ahead.z + l.right.z * rx + l.up.z * ry,
+    }
+    let best: Option<u64> = .None
+    let nearest: f32 = 1000000.0
+    for i in 0..city.buildings.len() {
+        let b = city.buildings[i]
+        let half = b.width / 2.0
+        let (ax, bx) = slab(l.eye.x, d.x, b.x - half, b.x + half)
+        let (ay, by) = slab(l.eye.y, d.y, 0.0, b.height)
+        let (az, bz) = slab(l.eye.z, d.z, b.z - half, b.z + half)
+        let enter = std.f32.max(ax, std.f32.max(ay, az))
+        if enter <= std.f32.min(bx, std.f32.min(by, bz)) && enter > NEAR && enter < nearest { nearest = enter; best = .Some(i) }
+    }
+    best
+}
+
+fn distance_to(from: f32, to: f32, at: f32) -> f32 { if at < from { from - at } else if at > to { at - to } else { 0.0 } }
+
+/// Every building, furthest first, so that drawing them in this order hides what is behind.
+pub fn paint_order(city: City, eye: Vec3) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if !city.groups.is_empty() { order_group(city, city.groups.len() - 1, eye, mut out) }
+    out
+}
+
+fn order_group(city: City, group: u64, eye: Vec3, mut out: Vec<u64>) {
+    let rows = city.groups[group]
+    // Rows are sorted, so the furthest one left is always at one of the two ends.
+    let (low, high) = (0u64, rows.len())
+    while low < high {
+        let first = distance_to(rows[low].from, rows[low].to, eye.z) >= distance_to(rows[high - 1].from, rows[high - 1].to, eye.z)
+        order_cells(city, rows[if first { low } else { high - 1 }].cells, eye, mut out)
+        if first { low += 1 } else { high -= 1 }
+    }
+}
+
+fn order_cells(city: City, cells: Vec<Cell>, eye: Vec3, mut out: Vec<u64>) {
+    let (low, high) = (0u64, cells.len())
+    while low < high {
+        let (a, b) = (cells[low], cells[high - 1])
+        let first = distance_to(a.from, a.to, eye.x) >= distance_to(b.from, b.to, eye.x)
+        match (if first { a } else { b }).inside {
+            .One { building } => out.push(building)
+            .Rows { group } => order_group(city, group, eye, mut out)
+        }
+        if first { low += 1 } else { high -= 1 }
+    }
+}

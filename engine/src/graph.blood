@@ -9,7 +9,7 @@ fn parent_id(parent: str) -> Option<str> {
     if parent.is_empty() { .None } else { .Some("folder:$parent") }
 }
 
-fn parent_of(path: str) -> str {
+pub fn parent_of(path: str) -> str {
     path[0..std.text.rfind(path, "/") ?? 0].clone()
 }
 

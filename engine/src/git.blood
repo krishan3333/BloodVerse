@@ -33,14 +33,19 @@ pub fn find_program(name: str, root: str, path_list: str) -> Option<str> needs {
     .None
 }
 
-/// Git and the environment to start it with. Both are looked up once, because background tasks may
-/// not read the environment.
+/// Git and the environment to start it with.
 pub struct GitTool { exe: Option<str>, env: Vec<(str, str)> }
 
-pub fn find_git(root: str) -> GitTool needs { std.sys.Fs, std.sys.Env } {
+/// This program's environment. Background tasks may not read it, so it is read first and passed on.
+pub fn environment() -> Vec<(str, str)> needs { std.sys.Env } {
     // Windows lists entries such as `=C:` that cannot be passed on.
-    let env = [(v.0.clone(), v.1.clone()) for v in std.sys.Env.vars() if !v.0.is_empty() && !v.0.starts_with("=")]
-    GitTool { exe: find_program("git", root, std.sys.Env.var("PATH") ?? ""), env }
+    [(v.0.clone(), v.1.clone()) for v in std.sys.Env.vars() if !v.0.is_empty() && !v.0.starts_with("=")]
+}
+
+pub fn find_git(root: str, env: Vec<(str, str)>) -> GitTool needs { std.sys.Fs } {
+    let paths = ""
+    for v in env { if std.text.ascii_lower_str(v.0) == "path" { paths = v.1.clone() } }
+    GitTool { exe: find_program("git", root, paths), env: env.clone() }
 }
 
 /// `base` with `changes` applied and the variables that could point Git elsewhere left out.

@@ -1,0 +1,175 @@
+namespace app
+
+fn file(path: str, language: str, loc: u64) -> bloodverse.FileEntry {
+    let name = if path.split("/").last() is .Some(n) { n.clone() } else { path.clone() }
+    bloodverse.FileEntry { path: path.clone(), name, parent: bloodverse.parent_of(path), language: language.clone(), bytes: loc * 20, loc: .Some(loc), content: "text", fingerprint: "$loc" }
+}
+
+fn imports(path: str, targets: Vec<str>) -> bloodverse.FileFacts {
+    bloodverse.FileFacts {
+        path: path.clone(), analysis: "outline-imports", symbols: [bloodverse.SymbolFact { name: "start", kind: "function", startLine: .Some(3), endLine: .Some(9) }],
+        imports: [bloodverse.ImportFact { specifier: "./x", line: 1, form: "import", outcome: "resolved", target: .Some(t.clone()) } for t in targets], diagnostics: [],
+    }
+}
+
+/// a.ts imports src/b.ts, which imports src/c.ts.
+fn world_of(files: Vec<bloodverse.FileEntry>, git: Vec<bloodverse.GitFact>) -> World fails { bloodverse.EngineError } {
+    let facts: Vec<bloodverse.FileFacts> = []
+    let has_b = false
+    for f in files { if f.path == "src/b.ts" { has_b = true } }
+    if has_b { facts.push(imports("a.ts", ["src/b.ts"])); facts.push(imports("src/b.ts", ["src/c.ts"])) }
+    let g = bloodverse.build_graph(bloodverse.GraphRequest {
+        schemaVersion: bloodverse.SCHEMA_VERSION, revision: 1, projectName: "demo", gitState: "ok",
+        inventory: bloodverse.Inventory {
+            schemaVersion: bloodverse.SCHEMA_VERSION, engineVersion: bloodverse.ENGINE_VERSION, files, folders: ["src"], skipped: bloodverse.SkipCounts {}, notes: [], truncated: false,
+        }, facts, git,
+    })?
+    make_world(move g, "", 5)
+}
+
+fn demo() -> World fails { bloodverse.EngineError } {
+    world_of([file("a.ts", "typescript", 40), file("readme.md", "markdown", 10), file("src/b.ts", "typescript", 90), file("src/c.ts", "typescript", 300)],
+        [bloodverse.GitFact { path: "a.ts", status: "modified" }, bloodverse.GitFact { path: "gone.ts", status: "deleted" }])?
+}
+
+fn opened() -> State fails { bloodverse.EngineError } {
+    let s = State { root: "C:/demo" }
+    s.show(demo()?, 0)
+    s
+}
+
+fn node(s: State, path: str) -> u64 { if s.world is .Some(w) { w.model.find(path) ?? 999 } else { 999 } }
+
+fn act(mut s: State, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { update(mut s, move m); c }
+
+test "a scan fills the city, the list and the marks" {
+    let s = opened()?
+    assert s.phase == Phase.Ready && !s.busy && s.mesh.len() > 24
+    assert s.rows.len() == 3
+    update(mut s, .Side { ix: 1 })
+    assert s.rows == [ListRow.File { node: node(s, "a.ts"), depth: 0 }, ListRow.Deleted { at: 0 }]
+}
+
+test "selecting a file finds what depends on it, and asks for its text" {
+    let s = opened()?
+    let c = node(s, "src/c.ts")
+    update(mut s, .Select { node: c })
+    assert s.selected == Option.Some(c) && s.reach.len() == 2
+    assert s.reach[0].node == node(s, "src/b.ts") && s.reach[1].node == node(s, "a.ts") && s.reach[1].depth == 2
+    let asked = match s.wants[0] { .Read { path } => path == "src/c.ts", _ => false }
+    assert asked && s.rows.contains(ListRow.File { node: c, depth: 1 })
+    // Text that arrives for another file is dropped.
+    s.show_source(bloodverse.Preview { path: "a.ts", lines: ["x"], reason: "", shown: 1, total: 1 })
+    assert s.preview.is_none()
+    s.show_source(bloodverse.Preview { path: "src/c.ts", lines: ["x", "y"], reason: "", shown: 3, total: 3 })
+    assert s.preview.is_some()
+    update(mut s, .Clear)
+    assert s.selected.is_none() && s.reach.is_empty() && s.preview.is_none()
+}
+
+test "an update keeps the view and the selection, and a deleted file lets go" {
+    let s = opened()?
+    update(mut s, .Select { node: node(s, "src/c.ts") })
+    update(mut s, .Turn { dx: 50.0, dy: 10.0 })
+    let (yaw, far) = (s.camera.yaw, s.camera.distance)
+    s.show(demo()?, 1)
+    assert s.selected == Option.Some(node(s, "src/c.ts")) && s.camera.yaw == yaw && s.camera.distance == far && s.notice == "1 file changed"
+    s.show(world_of([file("a.ts", "typescript", 40)], [])?, 1)
+    assert s.selected.is_none() && s.preview.is_none() && s.notice == "src/c.ts was deleted"
+}
+
+test "search and language narrow the list" {
+    let s = opened()?
+    update(mut s, .Search { text: " B.TS " })
+    assert s.rows == [ListRow.File { node: node(s, "src/b.ts"), depth: 0 }]
+    update(mut s, .Search { text: "" })
+    update(mut s, .Language { name: "markdown" })
+    assert s.rows.len() == 1
+    update(mut s, .Language { name: "markdown" })
+    assert s.rows.len() == 3
+}
+
+test "a click selects the building under it, and a drag only turns" {
+    let s = opened()?
+    let .Some(w) = s.world else { assert false; return }
+    let .Some(b) = w.at[node(s, "src/c.ts")] else { assert false; return }
+    let h = w.city.buildings[b]
+    let .Some(p) = s.lens().point(bloodverse.Vec3 { x: h.x, y: h.height, z: h.z }) else { assert false; return }
+    update(mut s, .Press { x: p.0, y: p.1, pan: false })
+    update(mut s, .Move { x: p.0 + 90.0, y: p.1 })
+    update(mut s, .Release { x: p.0 + 90.0, y: p.1 })
+    assert s.selected.is_none() && s.camera.yaw != (bloodverse.Camera {}).yaw
+    update(mut s, .ResetView)
+    update(mut s, .Press { x: p.0, y: p.1, pan: false })
+    update(mut s, .Release { x: p.0, y: p.1 })
+    assert s.selected == Option.Some(node(s, "src/c.ts"))
+    update(mut s, .Press { x: 2.0, y: 2.0, pan: false })
+    update(mut s, .Release { x: 2.0, y: 2.0 })
+    assert s.selected.is_none()
+}
+
+test "one failed rescan keeps the city, and a failed opening says so" {
+    let s = opened()?
+    s.fail_with("Cannot read it")
+    assert s.world.is_some() && s.notice == "Cannot read it"
+    s.start("D:/other")
+    assert s.world.is_none() && s.busy && s.mesh.is_empty()
+    s.fail_with("This folder cannot be opened")
+    assert s.phase == Phase.Failed { message: "This folder cannot be opened" }
+}
+
+fn nodes_drawn(s: State) -> u64 {
+    let w = ui.Scene.open<Msg>(64, s.w, s.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.decl.len()
+}
+
+test "every state of the window can be drawn" {
+    let empty = nodes_drawn(State {})
+    assert empty > 20
+    let s = State {}
+    s.start("C:/demo")
+    assert nodes_drawn(s) > 20
+    s.fail_with("This folder cannot be opened")
+    assert nodes_drawn(s) > 20
+    let t = opened()?
+    let plain = nodes_drawn(t)
+    assert plain > empty
+    update(mut t, .Select { node: node(t, "src/c.ts") })
+    t.show_source(bloodverse.Preview { path: "src/c.ts", lines: ["export const é = \"ü\" // ☕", "", "\treturn 1"], reason: "", shown: 3, total: 3 })
+    assert nodes_drawn(t) > plain
+    update(mut t, .Side { ix: 1 })
+    update(mut t, .Resized { w: 500.0, h: 300.0 })
+    assert nodes_drawn(t) > 20
+}
+
+test "a row in the list can be clicked, and keys work" {
+    let s = opened()?
+    let w = ui.Scene.open<Msg>(64, s.w, s.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    // The second row is a.ts.
+    w.input_with(mut s, .Down { x: 80.0, y: TOP + LIST_TOP + ROW * 1.5 }, draw, act)
+    w.input_with(mut s, .Up { x: 80.0, y: TOP + LIST_TOP + ROW * 1.5 }, draw, act)
+    assert s.selected == Option.Some(node(s, "a.ts"))
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Escape }, draw, act)
+    assert s.selected.is_none()
+}
+
+test "line colours cover each line once" (seed: u64, mut t: std.Tape) {
+    let pieces = ["\"", "'", "`", "//", "#", "\\", " ", "é", "☕", "let", "12.5", "x", "*", "/", "{"]
+    let line = ""
+    for _ in 0..t.below(14) { line.push(pieces[t.below(pieces.len())]) }
+    for language in ["typescript", "python", "markdown", "css"] {
+        let at: u64 = 0
+        for p in spans(line, language) { assert p.start == at && p.end > at && line.is_char_boundary(p.end); at = p.end }
+        assert line[at..line.len()].trim().is_empty()
+    }
+}
+
+test "keywords, text, numbers and comments have their colours" {
+    let tones = [p.tone for p in spans("const a = 'let' + 12 // return", "typescript")]
+    assert tones == [Tone.Word, Tone.Plain, Tone.Text, Tone.Plain, Tone.Number, Tone.Comment]
+}

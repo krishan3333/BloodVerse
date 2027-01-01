@@ -1,0 +1,44 @@
+namespace app
+
+fn next_scan(news: std.sync.Channel<News>) -> Option<(World, u64)> {
+    for _ in 0..8u64 {
+        match move news.recv_timeout(10_000_000_000) {
+            .Ok(n) => { match move n { .Scanned { world, changed, .. } => return .Some((move world, changed)), _ => {} } }
+            .Err(_) => return .None
+        }
+    }
+    .None
+}
+
+test "the worker scans, notices a change by itself, reads source, and stops" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let t = std.sys.TempDir.new()?
+        let root = t.path()
+        std.sys.Fs.write(std.path.join(root, "a.ts"), std.bytes.of_str("export const a = 1\n"))?
+        let env = bloodverse.environment()
+        let jobs = std.sync.Channel.new<Job>(0)
+        let news = std.sync.Channel.new<News>(0)
+        scope {
+            let worker = fork { work(jobs, news, env) }
+            let _ = jobs.send(.Open { root: root.clone() })
+            let first = next_scan(news)
+            let files: u64 = if first is .Some(f) { f.0.model.graph.stats.files } else { 0 }
+            try { std.sys.Fs.write(std.path.join(root, "b.ts"), std.bytes.of_str("import { a } from './a'\n"))? } catch { _ => {} }
+            let second = next_scan(news)
+            let (edges, changed) = if second is .Some(f) { (f.0.model.graph.stats.edges, f.1) } else { (0u64, 0u64) }
+            let _ = jobs.send(.Read { path: "b.ts" })
+            let _ = jobs.send(.Open { root: "${root}-missing" })
+            let _ = jobs.send(.Stop)
+            std.tasks.Task.join_ok(move worker)
+            let (source, failed) = (false, false)
+            while move news.try_recv() is .Ok(n) {
+                match move n { .Source { preview, .. } => source = preview.lines.len() > 0, .Failed { .. } => failed = true, _ => {} }
+            }
+            assert files == 1
+            assert edges == 1 && changed == 1
+            assert source && failed
+        }
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move news)
+    }
+}

@@ -20,12 +20,12 @@ pub struct Update { pub graph: Option<Graph>, pub changes: Changes, pub git_reas
 
 const BLOOD_REASON: str = "Top-level declarations only. BloodVerse does not read imports from Blood files."
 
-pub fn open_session(root: str, limits: Limits) -> Session needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+pub fn open_session(root: str, limits: Limits, env: Vec<(str, str)>) -> Session needs { std.sys.Fs } fails { std.sys.IoError } {
     let full = std.sys.Fs.resolve(root)?
     if std.sys.Fs.lstat(full)?.kind != .Dir { fail std.sys.IoError { kind: .NotDir, path: root.clone() } }
     let name = name_of(full.replace("\\", "/"))
     Session {
-        git: find_git(full), name: if name.is_empty() { full.clone() } else { name }, root: full, limits,
+        git: find_git(full, env), name: if name.is_empty() { full.clone() } else { name }, root: full, limits,
         known: Map.new(), prints: Map.new(), last: "", revision: 0,
     }
 }

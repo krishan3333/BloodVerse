@@ -21,10 +21,20 @@ pub struct Building { pub what: What, pub x: f32, pub z: f32, pub width: f32, pu
 @derive(Copy)
 pub struct District { pub folder: u64, pub depth: u64, pub x: f32, pub z: f32, pub width: f32, pub length: f32 }
 
-pub struct City { pub buildings: Vec<Building>, pub districts: Vec<District>, pub width: f32, pub length: f32, pub shown_files: u64 }
+/// A city is rows of cells, and a cell holds a building or more rows. Straight gaps separate them
+/// all, so they can be put in exact back-to-front order from any side.
+@derive(Copy)
+pub enum Inside { Rows { group: u64 }, One { building: u64 } }
+@derive(Copy)
+pub struct Cell { pub from: f32, pub to: f32, pub inside: Inside }
+pub struct Row { pub from: f32, pub to: f32, pub cells: Vec<Cell> }
+
+/// `groups[g]` lists rows by growing `z`, and cells by growing `x`. The last group is the whole city.
+pub struct City { pub buildings: Vec<Building>, pub districts: Vec<District>, pub groups: Vec<Vec<Row>>, pub width: f32, pub length: f32, pub shown_files: u64 }
 
 @derive(Copy)
 priv enum Shape { Grid { folder: u64, count: u64 }, Single { what: What, files: u64 }, Nested { block: u64 } }
+@derive(Copy)
 priv struct Item { shape: Shape, width: f32, length: f32, x: f32 = 0.0, z: f32 = 0.0 }
 priv struct Block { folder: u64, depth: u64, items: Vec<Item>, width: f32, length: f32 }
 
@@ -87,29 +97,53 @@ fn measure(m: Model, open: Vec<bool>, at: u64, depth: u64, root_files: u64, mut 
     blocks.len() - 1
 }
 
-fn place(m: Model, blocks: Vec<Block>, at: u64, x: f32, z: f32, mut city: City) {
+/// Adds a building and says where it is.
+fn add_building(mut city: City, b: Building) -> Inside {
+    city.buildings.push(b)
+    .One { building: city.buildings.len() - 1 }
+}
+
+/// Puts a cell in the last row, or in a new one when it starts further down.
+fn add_cell(mut rows: Vec<Row>, top: f32, bottom: f32, cell: Cell) {
+    if rows.is_empty() || rows[rows.len() - 1].from != top { rows.push(Row { from: top, to: bottom, cells: [] }) }
+    let last = rows.len() - 1
+    rows[last].to = std.f32.max(rows[last].to, bottom)
+    rows[last].cells.push(cell)
+}
+
+fn place_grid(m: Model, folder: u64, count: u64, left: f32, top: f32, mut city: City) -> Inside {
+    let columns = square_side(count)
+    let rows: Vec<Row> = []
+    for k in 0..count {
+        let node = m.folders[folder].files[k]
+        let (x, z) = (left + (k % columns).to_f32() * CELL, top + (k / columns).to_f32() * CELL)
+        let inside = add_building(mut city, Building {
+            what: .File { node }, files: 1, width: BODY, height: height_of(m.graph.nodes[node].loc), x: x + CELL / 2.0, z: z + CELL / 2.0,
+        })
+        add_cell(mut rows, z, z + CELL, Cell { from: x, to: x + CELL, inside })
+        city.shown_files += 1
+    }
+    city.groups.push(rows)
+    .Rows { group: city.groups.len() - 1 }
+}
+
+fn place(m: Model, blocks: Vec<Block>, at: u64, x: f32, z: f32, mut city: City) -> Inside {
     let b = blocks[at]
     city.districts.push(District { folder: b.folder, depth: b.depth, x: x + b.width / 2.0, z: z + b.length / 2.0, width: b.width, length: b.length })
+    let rows: Vec<Row> = []
     for i in b.items {
         let (left, top) = (x + PAD + i.x, z + PAD + i.z)
-        match i.shape {
-            .Nested { block } => place(m, blocks, block, left, top, mut city)
-            .Single { what, files } => city.buildings.push(Building {
+        let inside = match i.shape {
+            .Nested { block } => place(m, blocks, block, left, top, mut city),
+            .Single { what, files } => add_building(mut city, Building {
                 what, files, width: cluster_width(files), height: 0.8 + std.f32.log10(1.0 + files.to_f32()), x: left + i.width / 2.0, z: top + i.length / 2.0,
-            })
-            .Grid { folder, count } => {
-                let columns = square_side(count)
-                for k in 0..count {
-                    let node = m.folders[folder].files[k]
-                    city.buildings.push(Building {
-                        what: .File { node }, files: 1, width: BODY, height: height_of(m.graph.nodes[node].loc),
-                        x: left + ((k % columns).to_f32() + 0.5) * CELL, z: top + ((k / columns).to_f32() + 0.5) * CELL,
-                    })
-                    city.shown_files += 1
-                }
-            }
+            }),
+            .Grid { folder, count } => place_grid(m, folder, count, left, top, mut city),
         }
+        add_cell(mut rows, top, top + i.length, Cell { from: left, to: left + i.width, inside })
     }
+    city.groups.push(rows)
+    .Rows { group: city.groups.len() - 1 }
 }
 
 pub fn layout_city(m: Model, budget: u64) -> City {
@@ -133,8 +167,8 @@ pub fn layout_city(m: Model, budget: u64) -> City {
     }
     let blocks: Vec<Block> = []
     let top = measure(m, open, 0, 0, root_files, mut blocks)
-    let city = City { buildings: [], districts: [], width: blocks[top].width, length: blocks[top].length, shown_files: 0 }
-    place(m, blocks, top, 0.0 - city.width / 2.0, 0.0 - city.length / 2.0, mut city)
+    let city = City { buildings: [], districts: [], groups: [], width: blocks[top].width, length: blocks[top].length, shown_files: 0 }
+    let _ = place(m, blocks, top, 0.0 - city.width / 2.0, 0.0 - city.length / 2.0, mut city)
     city
 }
 

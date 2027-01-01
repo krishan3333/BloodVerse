@@ -1,0 +1,63 @@
+namespace app
+
+@derive(Copy, Eq)
+pub enum Tone { Plain, Word, Text, Number, Comment }
+
+/// Part of a line in one colour. Spaces belong to the part after them.
+@derive(Copy)
+pub struct Span { pub start: u64, pub end: u64, pub tone: Tone }
+
+const WORDS: [str; 64] = [
+    "abstract", "and", "as", "async", "await", "break", "case", "catch", "class", "const", "continue", "def", "default", "defer", "do", "else",
+    "enum", "export", "extends", "fail", "false", "finally", "fn", "for", "from", "func", "function", "go", "if", "impl", "implements", "import",
+    "in", "interface", "is", "let", "match", "mod", "mut", "namespace", "needs", "new", "None", "null", "pub", "return", "self", "static",
+    "struct", "super", "switch", "this", "throw", "trait", "true", "try", "type", "use", "var", "void", "where", "while", "with", "yield",
+]
+
+fn word_byte(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' || c >= 128 }
+
+fn is_keyword(word: str) -> bool {
+    for w in WORDS { if w == word { return true } }
+    false
+}
+
+/// Whether `#` starts a comment in this language.
+fn hash_comments(language: str) -> bool {
+    match language { "python" | "ruby" | "shell" | "yaml" | "toml" | "powershell" | "cmake" => true, _ => false }
+}
+
+/// Colours one line by itself, so text that runs over several lines is coloured only roughly.
+pub fn spans(line: str, language: str) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let s = std.bytes.of_str(line)
+    if language == "markdown" || language == "unknown" { return [Span { start: 0, end: s.len(), tone: .Plain }] }
+    let trimmed = line.trim()
+    let star = trimmed.starts_with("* ") || trimmed == "*" || trimmed.starts_with("*/") || trimmed.starts_with("/*")
+    if star && language != "json" { return [Span { start: 0, end: s.len(), tone: .Comment }] }
+    let at: u64 = 0
+    while at < s.len() {
+        let start = at
+        while at < s.len() && s[at] == ' ' { at += 1 }
+        if at >= s.len() { break }
+        let c = s[at]
+        let from = at
+        let tone: Tone = .Plain
+        if (c == '/' && at + 1 < s.len() && s[at + 1] == '/' && language != "css") || (c == '#' && hash_comments(language)) { at = s.len(); tone = .Comment }
+        else if c == '"' || c == '\'' || c == '`' {
+            at += 1
+            while at < s.len() && s[at] != c { at += if s[at] == '\\' { 2u64 } else { 1u64 } }
+            at = std.num.min(at + 1, s.len())
+            while at < s.len() && s[at] >= 128 && s[at] < 192 { at += 1 }
+            tone = .Text
+        } else if c >= '0' && c <= '9' {
+            while at < s.len() && (word_byte(s[at]) || s[at] == '.') { at += 1 }
+            tone = .Number
+        } else if word_byte(c) {
+            while at < s.len() && word_byte(s[at]) { at += 1 }
+            if is_keyword(line[from..at]) { tone = .Word }
+        } else { while at < s.len() && s[at] != ' ' && s[at] != '"' && s[at] != '\'' && s[at] != '`' && s[at] != '/' && s[at] != '#' && !word_byte(s[at]) { at += 1 }; if at == from { at += 1 } }
+        let last = out.len()
+        if last > 0 && out[last - 1].tone == tone { out[last - 1].end = at } else { out.push(Span { start, end: at, tone }) }
+    }
+    out
+}
