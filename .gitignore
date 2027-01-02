@@ -1,6 +1,7 @@
 .blood/
 .bloodverse/
 bin/
+dist/
 *.log
 fixtures/large-generated/
 .env

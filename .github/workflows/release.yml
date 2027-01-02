@@ -1,0 +1,27 @@
+# A tag such as v0.3.0 makes a draft release with the ZIP. Nobody sees a draft until the maintainer publishes it.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  draft:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/package
+      - name: Draft the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $version = $env:TAG.Substring(1)
+          $zip = "dist/BloodVerse-$version-windows-x64.zip"
+          if (-not (Test-Path $zip)) { throw "The tag $env:TAG does not match the version in the packages" }
+          # Publishes nothing: the release stays a draft.
+          gh release create $env:TAG $zip dist/SHA256SUMS.txt --draft --verify-tag --title "BloodVerse $version" --notes-file docs/releases/$env:TAG.md
