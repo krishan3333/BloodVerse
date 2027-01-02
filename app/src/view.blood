@@ -436,9 +436,8 @@ fn draw_overview(s: State, w: World, mut v: ui.View<Msg>) {
     }
     draw_shares(s, w, mut v)
     fact(mut v, "outside", "Packages", "${plural(g.stats.externalImports, "import", "imports")} from outside")
-    if g.stats.unresolvedImports > 0 { fact(mut v, "lost", "Not found", plural(g.stats.unresolvedImports, "import or name", "imports and names"), AMBER) }
+    if g.stats.unresolvedImports > 0 { fact(mut v, "lost", "Not confirmed", plural(g.stats.unresolvedImports, "import or name", "imports or names"), AMBER) }
     if !w.model.circles.is_empty() { fact(mut v, "circles", "Circles", "${w.model.circles.len()} possible, the largest of ${w.model.circles[0].len()} files", AMBER) }
-    if g.stats.unresolvedImports > 0 { fact(mut v, "lost", "Not found", plural(g.stats.unresolvedImports, "import", "imports"), AMBER) }
     if !g.diagnostics.is_empty() { fact(mut v, "bad", "Problems", plural(g.diagnostics.len(), "problem", "problems"), FAULT) }
     fact(mut v, "git", "Git", git_text(w))
     if g.stats.skipped > 0 { fact(mut v, "skip", "Left out", "${g.stats.skipped} ignored, excluded or unreadable") }

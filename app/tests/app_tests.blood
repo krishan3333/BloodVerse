@@ -345,3 +345,13 @@ test "an edit that the system reports is read without a scan, and a new file is 
         }
     }
 }
+
+test "imports that are not confirmed have one row in the overview" {
+    let w = demo()?
+    let plain = State { root: "C:/demo" }
+    plain.show(w.clone(), 0)
+    w.model.graph.stats.unresolvedImports = 2
+    let s = State { root: "C:/demo" }
+    s.show(move w, 0)
+    assert texts_drawn(s) == texts_drawn(plain) + 2
+}
