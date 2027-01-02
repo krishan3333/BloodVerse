@@ -29,6 +29,13 @@ fn spread(move all: Vec<u64>) -> str {
     "${in_ms(all[all.len() / 2])} ms  (${in_ms(all[0])} to ${in_ms(all[all.len() - 1])})"
 }
 
+/// The time to prepare each picture while the camera goes round.
+fn turn_around(mut window: app.State) -> str needs { std.sys.Clock } {
+    let all: Vec<u64> = []
+    for _ in 0..200u64 { let t = std.sys.Clock.now(); app.update(mut window, .Turn { dx: 3.0, dy: 0.0 }); all.push(micros(t)) }
+    "${spread(move all)}  ${window.mesh.len()} triangles"
+}
+
 fn measure(root: str, files: u64, changed: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, bloodverse.EngineError } {
     let limits = bloodverse.Limits { max_files: files }
     let first: Vec<u64> = []
@@ -79,9 +86,16 @@ fn measure(root: str, files: u64, changed: str) -> str needs { std.sys.Fs, std.s
     app.update(mut window, .Select { node: busy })
     out.push("select a busy file   ${spread(move picks)}  ${window.reach.len()} files reached\n")
     app.update(mut window, .Clear)
-    let frames: Vec<u64> = []
-    for _ in 0..200u64 { let t = std.sys.Clock.now(); app.update(mut window, .Turn { dx: 3.0, dy: 0.0 }); frames.push(micros(t)) }
-    out.push("picture for a frame  ${spread(move frames)}  ${window.mesh.len()} triangles")
+    app.update(mut window, .ResetView)
+    out.push("picture, whole city  ${turn_around(mut window)}\n")
+    app.update(mut window, .Arcs)
+    out.push("picture, all imports ${turn_around(mut window)}\n")
+    app.update(mut window, .Arcs)
+    app.update(mut window, .Select { node: busy })
+    out.push("picture, busy file   ${turn_around(mut window)}\n")
+    app.update(mut window, .Clear)
+    for _ in 0..12u64 { app.update(mut window, .Zoom { amount: -0.2 }) }
+    out.push("picture, close up    ${turn_around(mut window)}")
     out
 }
 

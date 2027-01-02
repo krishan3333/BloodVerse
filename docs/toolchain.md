@@ -30,19 +30,13 @@ signatures. Run them inside `app/` to see the `ui` packages.
 - A package can ask for programs without a console with the link flag `-Wl,/SUBSYSTEM:WINDOWS`. It is for the whole
   package, and `app` also holds the command line, so `build.ps1` sets that one byte in the finished window program.
 
+- `ui` paints the whole upright rectangle around each triangle. A thin slanted line across the window costs as much as the
+  window itself, so `mesh.blood` cuts long ones into pieces.
+- `ui` picks the graphics processor that uses the least power, and waits for the screen before each picture.
+
 ## Measured
 
-`bin\bloodverse-bench.exe`, release build, files just written:
-
-| | 1,000 files | 10,000 files |
-| --- | --- | --- |
-| First scan | 0.22 s | 0.44 s |
-| Scan after one change | 0.17 to 0.31 s | 0.51 s |
-| Index and layout | 1 ms | 10 ms |
-| Preparing one picture | 0.7 ms | 0.7 ms |
-
-With 10,000 files open, the window used 324 MB and about 1% of one processor core when idle. The earlier web
-version took 1.7 s and 12.3 s for the first scan.
+Speed is in [Performance](performance.md). Here is how the readers of each language were checked.
 
 The JavaScript and TypeScript reader was compared with TypeScript 6.0.3 on installed packages: `zod`, `three` (source
 and examples), `typescript/lib`, `@types`, `react-dom` and `playwright-core/types`, 33,171 symbols together. The

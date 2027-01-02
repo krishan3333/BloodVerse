@@ -14,7 +14,7 @@ folder ──> scan ──> readers ──> linkers ──> graph ──> model 
 
 | File | Does |
 | --- | --- |
-| `scan.blood` | Walks the folder, applies ignore rules and limits, reads files in parallel. Unchanged files keep their earlier analysis |
+| `scan.blood` | Lists the folders level by level and reads the files, both in parallel, with ignore rules and limits. Unchanged files are not read again |
 | `policy.blood` | Which folders are left out, which names look secret, which paths are safe |
 | `languages/readers.blood` | The list of languages that are read, and the types that every reader and linker share |
 | `languages/lexer.blood` | The lexer that Blood, Rust, Go and Python share |
@@ -30,7 +30,7 @@ folder ──> scan ──> readers ──> linkers ──> graph ──> model 
 | `model.blood` | The graph with lookups, what a file reaches through its importers, and circles of imports |
 | `layout.blood` | Places folders as nested blocks that never overlap |
 | `camera.blood` | Perspective, picking and drawing order |
-| `project.blood` | One open folder: `refresh` scans again and says what changed |
+| `project.blood` | One open folder: `refresh` scans again and says what changed, and `update` reads only the files that were edited |
 
 ## Window
 

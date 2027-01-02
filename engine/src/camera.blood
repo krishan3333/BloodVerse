@@ -129,6 +129,16 @@ pub fn Lens.quad(l: Lens, a: Vec3, b: Vec3, c: Vec3, d: Vec3, mut out: Vec<f32>)
     }
 }
 
+/// Whether any part of a flat shape, given by its corners in the view, can lie inside the view.
+pub fn Lens.shows(l: Lens, corners: [f32]) -> bool {
+    let e = (1000000.0f32, 1000000.0f32, -1000000.0f32, -1000000.0f32)
+    for k in 0..corners.len() / 2 {
+        let (x, y) = (corners[k * 2], corners[k * 2 + 1])
+        e = (std.f32.min(e.0, x), std.f32.min(e.1, y), std.f32.max(e.2, x), std.f32.max(e.3, y))
+    }
+    e.2 > -2.0 && e.3 > -2.0 && e.0 < l.middle_x * 2.0 + 2.0 && e.1 < l.middle_y * 2.0 + 2.0
+}
+
 /// The part of a line that is before the eye, or `.None`.
 pub fn Lens.line(l: Lens, a: Vec3, b: Vec3) -> Option<(f32, f32, f32, f32)> {
     let .Some(p) = l.point(a) else { return .None }

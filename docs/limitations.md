@@ -47,7 +47,7 @@
 - In a linked worktree, commits are noticed only after F5.
 
 **Size**
-- A scan stops at 10,000 files and says so. Files over 1 MB are shown but not read.
+- A scan stops at 10,000 files and says so. Folders nearer to the top come first. Files over 1 MB are shown but not read.
 - At most 1,000 buildings and 400 arrows are drawn at once.
 - The source panel shows the first 256 KB of a file. Its colours are worked out line by line, so text and
   comments that run over several lines can be coloured wrongly.
