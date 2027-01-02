@@ -84,7 +84,7 @@ fn run_window(folder: str, jobs: std.sync.Channel<Job>, news: std.sync.Channel<N
     }
 }
 
-fn search_id() -> ui.Id { ui.Id.child(ui.Id.child(ui.Id.child(ui.Id.child(ui.Id.child(ui.Id.root(), "root"), "middle"), "left"), "tools"), "search") }
+fn search_id() -> ui.Id { ui.key("root").child("middle").child("left").child("tools").child("find").child("search") }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Live, WindowsSettings } {

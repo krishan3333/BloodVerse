@@ -3,6 +3,7 @@ Package {
     name: "app"
     version: "0.2.0"
     entry: "app.main"
+    windows: Windows { icon: "assets/bloodverse.ico", product: "BloodVerse", description: "BloodVerse", copyright: "MIT License" }
     caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]
     ffi: Ffi { symbols: ["SystemParametersInfoW"] }
     deps: [

@@ -3,14 +3,14 @@ namespace app
 // What the window shows, and how each message changes it. Nothing here touches files or the screen:
 // work for outside is left in `wants`, so all of this can be tested without a window.
 
-pub const TOP: f32 = 48.0
+pub const TOP: f32 = 52.0
 pub const BOTTOM: f32 = 28.0
 pub const LEFT: f32 = 290.0
 pub const RIGHT: f32 = 370.0
-pub const ROW: f32 = 24.0
+pub const ROW: f32 = 26.0
 pub const CODE_ROW: f32 = 18.0
 /// Above the file list: the search field and the tabs.
-pub const LIST_TOP: f32 = 88.0
+pub const LIST_TOP: f32 = 94.0
 /// Rows an inspector list starts with.
 pub const FIRST_ROWS: u64 = 30
 
@@ -104,7 +104,7 @@ pub fn State.right_w(s: State) -> f32 { std.f32.min(RIGHT, std.f32.max(240.0, s.
 pub fn State.pane_w(s: State) -> f32 { if s.world.is_none() { s.w } else { std.f32.max(120.0, s.w - s.left_w() - s.right_w()) } }
 pub fn State.narrow(s: State) -> bool { s.w < 950.0 }
 pub fn State.pane_h(s: State) -> f32 { std.f32.max(120.0, s.h - TOP - BOTTOM) }
-pub fn State.source_h(s: State) -> f32 { std.f32.max(80.0, s.pane_h() * 0.45) }
+pub fn State.source_h(s: State) -> f32 { std.f32.max(80.0, s.pane_h() * 0.38) }
 pub fn State.lens(s: State) -> bloodverse.Lens {
     let c = s.camera
     if s.rising() { c.yaw -= SWING * (1.0 - eased(s.risen)) }
@@ -348,7 +348,7 @@ pub fn update(mut s: State, move m: Msg) {
         .ScrollSource { dy } => { let _ = s.source.scroll_by(dy); return }
         .Jump { line } => { s.jump(line); return }
         .ShowAll => { s.show_all = true; return }
-        .Hover { at } => { s.hover = at; return }
+        .Hover { at } => s.hover = at
         .Press { x, y, pan } => { s.grab = .Some(Grab { x, y, from_x: x, from_y: y, pan }); return }
         .ResetView => s.fit()
         .Clear => { if s.selected.is_some() { s.clear_selection() } else { s.search = ""; s.language = "" }; s.fill_list() }

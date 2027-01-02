@@ -1,0 +1,115 @@
+namespace app
+
+// The mark of BloodVerse and the small pictures on buttons, drawn as triangles so that they are sharp at any size.
+
+@derive(Copy, Eq)
+enum Icon { Folder, Turn, Frame, Links, Save, Search, Cross }
+
+/// Points round the drop, on a square of 100 by 100: down the right side, and back up the left one.
+fn drop_outline() -> Vec<(f32, f32)> {
+    let side: Vec<(f32, f32)> = []
+    for k in 0..DROP_STEPS {
+        // A curve from the tip (50, 3) to the widest place (85, 62).
+        let t = k.to_f32() / DROP_STEPS.to_f32()
+        let (q, r) = (3.0 * (1.0 - t) * t * t, t * t * t)
+        let p = 1.0 - q - r
+        side.push((50.0 * p + 85.0 * (q + r), 3.0 * p + 38.0 * q + 62.0 * r))
+    }
+    for k in 0..DROP_STEPS + 1 {
+        let a = k.to_f32() / DROP_STEPS.to_f32() * 1.5707963
+        side.push((50.0 + 35.0 * a.cos(), 62.0 + 35.0 * a.sin()))
+    }
+    let out = side.clone()
+    for k in 1..side.len() - 1 { let p = side[side.len() - 1 - k]; out.push((100.0 - p.0, p.1)) }
+    out
+}
+const DROP_STEPS: u64 = 12
+
+/// The red of the drop at a height: bright at the tip, deep at the bottom.
+fn drop_ink(y: f32) -> ui.Color {
+    (if y < 55.0 { ink(EMBER).toward(ink(CRIMSON), y / 55.0) } else { ink(CRIMSON).toward(ink(0x9e1426), (y - 55.0) / 45.0) }).color()
+}
+
+/// A skyline inside a drop of blood. `docs/images/logo.svg` is the same picture.
+fn push_logo(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, size: f32) {
+    let k = size / 100.0
+    let round = drop_outline()
+    for i in 0..round.len() {
+        let (a, b) = (round[i], round[(i + 1) % round.len()])
+        out.push(ui.engine.tri_inst(x + 50.0 * k, y + 62.0 * k, x + a.0 * k, y + a.1 * k, x + b.0 * k, y + b.1 * k,
+            drop_ink(62.0), drop_ink(a.1), drop_ink(b.1), 1.0, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA))
+    }
+    // Left, right, and the height of the roof at both. The feet follow the curve of the drop.
+    for t in [(28.0f32, 40.0f32, 58.0f32, 58.0f32), (44.2f32, 55.8f32, 41.0f32, 36.0f32), (60.0f32, 72.0f32, 50.0f32, 50.0f32)] {
+        let p = [t.0, t.2, t.1, t.3, t.1, foot_at(t.1), (t.0 + t.1) / 2.0, foot_at((t.0 + t.1) / 2.0), t.0, foot_at(t.0)]
+        for i in 0..p.len() { p[i] = (if i % 2 == 0 { x } else { y }) + p[i] * k }
+        push_shape(mut out, p, rgb(SKY))
+    }
+    if size < 40.0 { return }
+    for w in [(32.0f32, 63.5f32), (32.0f32, 71.0f32), (48.0f32, 47.0f32), (48.0f32, 61.0f32), (48.0f32, 68.0f32), (48.0f32, 75.0f32), (64.0f32, 56.0f32), (64.0f32, 63.5f32)] {
+        let (l, t) = (x + w.0 * k, y + w.1 * k)
+        push_shape(mut out, [l, t, l + 4.0 * k, t, l + 4.0 * k, t + 3.5 * k, l, t + 3.5 * k], rgb(0xff8a94))
+    }
+}
+fn foot_at(x: f32) -> f32 { 62.0 + (27.5 * 27.5 - (x - 50.0) * (x - 50.0)).sqrt() }
+
+fn logo(mut v: ui.View<Msg>, size: f32) {
+    v.stack("logo", ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
+        v.decorative()
+        let out: Vec<ui.engine.TriInst> = []
+        push_logo(mut out, 0.0, 0.0, size)
+        v.tris(out)
+    }
+}
+
+/// Lines through points given as `x, y, x, y, ..`.
+fn push_path(mut out: Vec<ui.engine.TriInst>, p: [f32], c: ui.Color) {
+    for i in 0..p.len() / 2 - 1 { push_line(mut out, (p[i * 2], p[i * 2 + 1]), (p[i * 2 + 2], p[i * 2 + 3]), 0.7, c) }
+}
+
+fn push_round(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, r: f32, from: f32, to: f32, c: ui.Color) {
+    let p: Vec<f32> = []
+    for k in 0..19u64 { let a = from + (to - from) * k.to_f32() / 18.0; p.push(x + a.cos() * r); p.push(y + a.sin() * r) }
+    push_path(mut out, p, c)
+}
+
+/// An icon on a square of 14 by 14 points.
+fn icon(mut v: ui.View<Msg>, key: str, what: Icon, color: u64) {
+    v.stack(key, ui.Box { w: .Fixed(14.0), h: .Fixed(14.0) }) { mut v =>
+        v.decorative()
+        let c = rgb(color)
+        let out: Vec<ui.engine.TriInst> = []
+        match what {
+            .Folder => push_path(mut out, [1.5f32, 11.5, 1.5, 2.8, 5.2, 2.8, 6.6, 4.6, 12.5, 4.6, 12.5, 11.5, 1.5, 11.5], c)
+            .Turn => {
+                push_round(mut out, 7.0, 7.2, 4.9, -0.5, 4.6, c)
+                push_triangle(mut out, (6.2, 0.0), (10.0, 2.4), (6.2, 4.8), c, 0u32)
+            }
+            .Frame => {
+                for q in [(1.0f32, 1.0f32), (-1.0f32, 1.0f32), (1.0f32, -1.0f32), (-1.0f32, -1.0f32)] {
+                    push_path(mut out, [7.0 + q.0 * 5.3, 7.0 + q.1 * 2.3, 7.0 + q.0 * 5.3, 7.0 + q.1 * 5.3, 7.0 + q.0 * 2.3, 7.0 + q.1 * 5.3], c)
+                }
+                push_shape(mut out, [5.6f32, 5.6, 8.4, 5.6, 8.4, 8.4, 5.6, 8.4], c)
+            }
+            .Links => {
+                push_round(mut out, 3.2, 10.6, 1.9, 0.0, 6.2831855, c)
+                push_round(mut out, 10.8, 10.6, 1.9, 0.0, 6.2831855, c)
+                push_round(mut out, 7.0, 7.6, 4.2, 3.2, 6.2, c)
+            }
+            .Save => {
+                push_path(mut out, [7.0f32, 1.4, 7.0, 8.6], c)
+                push_path(mut out, [4.0f32, 5.8, 7.0, 8.8, 10.0, 5.8], c)
+                push_path(mut out, [1.8f32, 9.0, 1.8, 12.4, 12.2, 12.4, 12.2, 9.0], c)
+            }
+            .Search => {
+                push_round(mut out, 6.0, 6.0, 4.2, 0.0, 6.2831855, c)
+                push_path(mut out, [9.1f32, 9.1, 12.6, 12.6], c)
+            }
+            .Cross => {
+                push_path(mut out, [3.5f32, 3.5, 10.5, 10.5], c)
+                push_path(mut out, [10.5f32, 3.5, 3.5, 10.5], c)
+            }
+        }
+        v.tris(out)
+    }
+}

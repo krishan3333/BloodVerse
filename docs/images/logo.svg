@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="BloodVerse: a city skyline inside a blood drop">
+  <defs>
+    <linearGradient id="blood" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FF5261"/>
+      <stop offset="0.55" stop-color="#E52A3C"/>
+      <stop offset="1" stop-color="#9E1426"/>
+    </linearGradient>
+    <clipPath id="inside"><circle cx="50" cy="62" r="27.5"/><path d="M30 20H70V62H30Z"/></clipPath>
+  </defs>
+  <path fill="url(#blood)" d="M50 3C50 3 85 38 85 62A35 35 0 0 1 15 62C15 38 50 3 50 3Z"/>
+  <g clip-path="url(#inside)" fill="#080809">
+    <path d="M28 58H40V95H28Z"/>
+    <path d="M44.2 41L55.8 36V95H44.2Z"/>
+    <path d="M60 50H72V95H60Z"/>
+  </g>
+  <g fill="#FF8A94">
+    <path d="M32 63.500h4v3.500h-4zM32 71h4v3.500h-4zM48 47h4v3.500h-4zM48 61h4v3.500h-4zM48 68h4v3.500h-4zM48 75h4v3.500h-4zM64 56h4v3.500h-4zM64 63.500h4v3.500h-4z"/>
+  </g>
+</svg>

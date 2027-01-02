@@ -15,50 +15,56 @@ fn say(mut v: ui.View<Msg>, key: str, text: str, color: u64 = TEXT, size: f32 = 
     v.text(key, text, st)
 }
 
-fn button(mut v: ui.View<Msg>, key: str, label: str, enabled: bool, move m: Msg) {
-    // The kit knows how to draw and announce a button that is off.
-    if !enabled { ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, disabled: true }, .Dark, move m); return }
-    let st = v.style(ui.Style {
-        font: ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Center), color: .Some(rgb(TEXT)), bg: .Some(rgb(RAISED)), hover_bg: .Some(rgb(CHOSEN)), pressed_bg: .Some(rgb(0x3b2c75)),
-        border_w: 1.0, border: .Some(rgb(LINE)), hover_border: .Some(rgb(VIOLET)), radius: 8.0, pad: ui.Insets.xy(9.0, 4.0),
-    })
-    v.button_box(key, label, .Hug, .Fixed(28.0), st, move m)
-}
+/// How much a button asks for attention: one that cannot be used now, a plain one, one that is
+/// switched on, the one that matters most, and that one alone on the start screen.
+@derive(Copy, Eq)
+enum Weight { Off, Plain, On, Main, Hero }
 
-/// The one button that matters most, in violet and pink.
-fn bright_button(mut v: ui.View<Msg>, key: str, label: str, large: bool, move m: Msg) {
-    let st = v.style(ui.Style {
-        font: ui.Font.aligned(if large { 14.5 } else { 11.5 }, ui.FACE_SEMIBOLD, .Center), color: .Some(rgb(0xffffff)),
-        gradient: .Some(ui.Gradient { from: rgb(0x6d3df0), to: rgb(0xb832c4) }), radius: if large { 11.0 } else { 8.0 },
-        pad: if large { ui.Insets.xy(26.0, 9.0) } else { ui.Insets.xy(10.0, 4.0) }, hover_opacity: .Some(0.86),
-    })
-    v.button_box(key, label, .Hug, .Fixed(if large { 42.0 } else { 28.0 }), st, move m)
+fn button(mut v: ui.View<Msg>, key: str, label: str, move m: Msg, weight: Weight = .Plain, icon_of: Option<Icon> = .None) {
+    let large = weight == Weight.Hero
+    let red = large || weight == Weight.Main
+    let high: f32 = if large { 44.0 } else { 30.0 }
+    let side: f32 = if large { 24.0 } else { 11.0 }
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed(high) }) { mut v =>
+        // A label with room around it starts at the top of that room, so the room above is what centres it.
+        let above: f32 = if large { 12.0 } else { 7.0 }
+        let inset = pad(if icon_of.is_some() { side + 20.0 } else { side }, above, side, above)
+        // The kit knows how to draw and announce a button that is off.
+        if weight == Weight.Off { ui.kit.button(mut v, "off", label, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, disabled: true }, .Dark, move m); return }
+        let (bg, over, down, edge, edge_over) = match weight {
+            .Off | .Plain => (RAISED, 0x2b2b31u64, CHOSEN, LINE, 0x8c2a37u64)
+            .On => (CHOSEN, 0x481b23u64, 0x5a1f2au64, 0x8c2a37u64, CRIMSON)
+            .Main | .Hero => (CRIMSON, 0xee3a4bu64, 0xb51c2du64, 0xf04f5fu64, 0xff8a94u64)
+        }
+        let st = v.style(ui.Style {
+            font: ui.Font.aligned(if large { 15.0 } else { 12.0 }, if red { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Center),
+            color: .Some(rgb(if red { 0xffffff } else { TEXT })), bg: .Some(rgb(bg)), hover_bg: .Some(rgb(over)), pressed_bg: .Some(rgb(down)),
+            border_w: 1.0, border: .Some(rgb(edge)), hover_border: .Some(rgb(edge_over)), radius: if large { 10.0 } else { 7.0 }, pad: inset,
+        })
+        v.button_box("go", label, .Hug, .Fixed(high), st, move m)
+        if icon_of is .Some(what) {
+            v.stack("over", ui.Box { w: .Hug, h: .Hug, pad: pad(side, (high - 14.0) / 2.0, 0.0, 0.0) }) { mut v =>
+                v.decorative()
+                icon(mut v, "i", what, match weight { .Off | .Plain => MUTED, .On => EMBER, .Main | .Hero => 0xffffff })
+            }
+        }
+    }
 }
 
 /// Two or more choices side by side, of which one is on.
 fn tabs(mut v: ui.View<Msg>, key: str, labels: [str], choice: u64, width: f32, pick: |u64| -> Msg) {
-    let back = v.style(ui.Style { bg: .Some(rgb(0x131023)), radius: 9.0, border_w: 1.0, border: .Some(rgb(LINE)) })
+    let back = v.style(ui.Style { bg: .Some(rgb(WELL)), radius: 8.0, border_w: 1.0, border: .Some(rgb(LINE)) })
     let each = (width - 6.0) / labels.len().to_f32()
     v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(30.0), align: .Center, pad: pad(3.0, 3.0, 3.0, 3.0), style: back }) { mut v =>
         for i in 0..labels.len() {
             let on = i == choice
             let st = v.style(ui.Style {
-                font: ui.Font.aligned(12.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Center), radius: 7.0, color: .Some(rgb(if on { 0xd9c8ff } else { MUTED })),
-                bg: .Some(if on { rgb(0x35256b) } else { ui.Color.clear() }), hover_color: .Some(rgb(TEXT)),
+                font: ui.Font.aligned(12.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Center), radius: 6.0, color: .Some(rgb(if on { 0xffffff } else { MUTED })),
+                bg: .Some(if on { rgb(0x8f1e2d) } else { ui.Color.clear() }), hover_bg: .Some(rgb(if on { 0x9f2435 } else { RAISED })), hover_color: .Some(rgb(TEXT)),
             })
             v.button_box(labels[i], labels[i], .Fixed(each), .Fixed(24.0), st, pick(i))
             v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
         }
-    }
-}
-
-/// The mark of BloodVerse: three towers.
-fn logo(mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(0x6d3df0), to: rgb(0xd13fc0) }), radius: 8.0 })
-    v.row("logo", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), gap: 2.5, align: .End, justify: .Center, pad: pad(0.0, 0.0, 0.0, 6.0), style: st }) { mut v =>
-        v.decorative()
-        let bar = v.style(ui.Style { bg: .Some(rgb(0xffffff)), radius: 1.0 })
-        for t in [(0u64, 8.0f32), (1u64, 14.0f32), (2u64, 10.0f32)] { v.rect("t${t.0}", ui.Box { w: .Fixed(3.5), h: .Fixed(t.1), style: bar }) }
     }
 }
 
@@ -96,34 +102,40 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
 fn draw_top(s: State, mut v: ui.View<Msg>) {
     let st = panel(mut v, PANEL)
-    let ready = s.world.is_some()
-    v.row("top", ui.Box { w: .Fill, h: .Fixed(TOP), gap: if s.narrow() { 5.0 } else { 8.0 }, align: .Center, pad: pad(14.0, 0.0, 14.0, 0.0), style: st }) { mut v =>
-        if !s.narrow() {
-            logo(mut v)
-            say(mut v, "brand", "BloodVerse", TEXT, 15.0, ui.FACE_SEMIBOLD)
-            v.spacer("gap", .Fixed(8.0), .Fill)
-        }
-        if ready { bright_button(mut v, "open", "Open folder", false, .PickFolder) } else { button(mut v, "open", "Open folder", true, .PickFolder) }
-        if !ready { return }
-        button(mut v, "rescan", if s.busy { "Scanning…" } else { "Rescan" }, !s.busy, .Rescan)
-        button(mut v, "reset", "Reset view", true, .ResetView)
-        button(mut v, "arcs", if s.arcs { "Hide imports" } else { "Show imports" }, true, .Arcs)
-        button(mut v, "export", "Export JSON", true, .Export)
-        v.spacer("push", .Fill, .Fill)
-        if !s.narrow() { say(mut v, "by", "Colour by", MUTED) }
-        tabs(mut v, "paint", ["Language", "Git status"], s.paint, if s.narrow() { 156.0 } else { 190.0 }) { ix => .Paint { ix } }
+    v.col("top", ui.Box { w: .Fill, h: .Fixed(TOP), style: st }) { mut v =>
+        v.row("bar", ui.Box { w: .Fill, h: .Fill, gap: if s.narrow() { 5.0 } else { 8.0 }, align: .Center, pad: pad(14.0, 0.0, 14.0, 0.0) }) { mut v => draw_bar(s, mut v) }
+        rule(mut v, "edge")
     }
+}
+
+fn draw_bar(s: State, mut v: ui.View<Msg>) {
+    let ready = s.world.is_some()
+    // Pictures go first when there is little room.
+    let roomy = s.w >= 1120.0
+    if !s.narrow() {
+        logo(mut v, 28.0)
+        v.row("brand", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+            say(mut v, "a", "Blood", TEXT, 16.0, ui.FACE_BOLD)
+            say(mut v, "b", "Verse", EMBER, 16.0, ui.FACE_BOLD)
+        }
+        v.spacer("gap", .Fixed(10.0), .Fill)
+    }
+    button(mut v, "open", "Open folder", .PickFolder, if ready { .Main } else { .Plain }, if roomy { .Some(.Folder) } else { .None })
+    if !ready { return }
+    button(mut v, "rescan", if s.busy { "Scanning…" } else { "Rescan" }, .Rescan, if s.busy { .Off } else { .Plain }, if roomy { .Some(.Turn) } else { .None })
+    button(mut v, "reset", "Reset view", .ResetView, .Plain, if roomy { .Some(.Frame) } else { .None })
+    button(mut v, "arcs", if s.arcs { "Hide imports" } else { "Show imports" }, .Arcs, if s.arcs { .On } else { .Plain }, if roomy { .Some(.Links) } else { .None })
+    button(mut v, "export", "Export JSON", .Export, .Plain, if roomy { .Some(.Save) } else { .None })
+    v.spacer("push", .Fill, .Fill)
+    if roomy { say(mut v, "by", "Colour by", MUTED, 12.0) }
+    tabs(mut v, "paint", ["Language", "Git status"], s.paint, if s.narrow() { 156.0 } else { 190.0 }) { ix => .Paint { ix } }
 }
 
 fn draw_left(s: State, mut v: ui.View<Msg>) {
     let st = panel(mut v, PANEL)
     v.col("left", ui.Box { w: .Fixed(s.left_w()), h: .Fill, style: st }) { mut v =>
-        v.col("tools", ui.Box { w: .Fill, h: .Fixed(LIST_TOP), gap: 8.0, pad: pad(12.0, 10.0, 12.0, 6.0) }) { mut v =>
-            let field = v.style(ui.Style {
-                bg: .Some(rgb(0x131023)), radius: 8.0, border_w: 1.0, border: .Some(rgb(LINE)), hover_border: .Some(rgb(VIOLET)), color: .Some(rgb(TEXT)), pad: pad(10.0, 0.0, 9.0, 0.0),
-                font: ui.Font.sized(12.5, ui.FACE_REGULAR),
-            })
-            v.field("search", "Search files (Ctrl+F)", s.search, ui.FieldSpec { h: .Fixed(30.0), style: field }, { move t => .Search { text: move t } })
+        v.col("tools", ui.Box { w: .Fill, h: .Fixed(LIST_TOP), gap: 8.0, pad: pad(12.0, 12.0, 12.0, 8.0) }) { mut v =>
+            draw_search(s, mut v)
             tabs(mut v, "side", ["Files", "Changes"], s.side, s.left_w() - 24.0) { ix => .Side { ix } }
         }
         if s.rows.is_empty() && s.world.is_some() {
@@ -140,6 +152,31 @@ fn draw_left(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+fn draw_search(s: State, mut v: ui.View<Msg>) {
+    v.stack("find", ui.Box { w: .Fill, h: .Fixed(32.0) }) { mut v =>
+        let on = !s.search.is_empty()
+        let field = v.style(ui.Style {
+            bg: .Some(rgb(WELL)), hover_bg: .Some(rgb(0x121215)), radius: 8.0, border_w: 1.0, border: .Some(rgb(if on { 0x8c2a37 } else { LINE })), hover_border: .Some(rgb(CRIMSON)),
+            color: .Some(rgb(TEXT)), caret_ink: .Some(rgb(EMBER)), pad: pad(33.0, 0.0, if on { 76.0 } else { 9.0 }, 0.0), font: ui.Font.sized(12.5, ui.FACE_REGULAR),
+        })
+        v.field("search", "Search files (Ctrl+F)", s.search, ui.FieldSpec { h: .Fill, style: field }, { move t => .Search { text: move t } })
+        v.stack("lens", ui.Box { w: .Hug, h: .Hug, pad: pad(11.0, 9.0, 0.0, 0.0) }) { mut v =>
+            v.decorative()
+            icon(mut v, "i", .Search, if on { EMBER } else { MUTED })
+        }
+        if !on { return }
+        v.row("end", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, justify: .End, pad: pad(0.0, 0.0, 5.0, 0.0) }) { mut v =>
+            say(mut v, "count", grouped(s.rows.len()), MUTED, 11.0)
+            v.stack("wipe", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0) }) { mut v =>
+                let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(CHOSEN)), radius: 5.0 })
+                v.button_box("go", "", .Fill, .Fill, st, .Search { text: "" })
+                v.describe_label("Clear the search")
+                v.stack("over", ui.Box { w: .Hug, h: .Hug, pad: pad(4.0, 4.0, 0.0, 0.0) }) { mut v => v.decorative(); icon(mut v, "i", .Cross, MUTED) }
+            }
+        }
+    }
+}
+
 fn no_changes(s: State) -> str {
     let .Some(w) = s.world else { return "" }
     match w.model.graph.project.gitState {
@@ -150,44 +187,55 @@ fn no_changes(s: State) -> str {
 fn draw_row(s: State, w: World, i: u64, mut v: ui.View<Msg>) {
     let row = s.rows[i]
     let chosen = match row { .File { node, .. } => s.selected == Option.Some(node), _ => false }
-    let st = v.style(ui.Style { bg: if chosen { .Some(rgb(CHOSEN)) } else { .None }, hover_bg: .Some(rgb(RAISED)), clip_children: true })
+    let st = v.style(ui.Style { bg: if chosen { .Some(rgb(CHOSEN)) } else { .None }, hover_bg: .Some(rgb(if chosen { 0x421a21 } else { RAISED })), clip_children: true })
     let depth = match row { .Folder { depth, .. } => depth, .File { depth, .. } => depth, .Deleted { .. } => 0u64 }
-    let left = 12.0 + std.f32.min(depth.to_f32(), 12.0) * 13.0
-    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(ROW), gap: 6.0, align: .Center, pad: pad(left, 0.0, 10.0, 0.0), style: st }) { mut v =>
+    let left = 9.0 + std.f32.min(depth.to_f32(), 12.0) * 13.0
+    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(ROW), gap: 6.0, align: .Center, pad: pad(0.0, 0.0, 12.0, 0.0), style: st }) { mut v =>
         // A click belongs to the row only when it is said before the row's contents.
         match row {
             .Folder { folder, open, .. } => {
                 v.on_click(.Toggle { folder })
                 v.describe_label("Folder ${w.model.folders[folder].name}, ${if open { "open" } else { "closed" }}")
+                row_start(mut v, chosen, left)
                 say(mut v, "a", if open { "▾" } else { "▸" }, MUTED, 11.0)
                 folder_icon(mut v, open)
                 say(mut v, "n", w.model.folders[folder].name, TEXT, 12.5, ui.FACE_MEDIUM)
+                v.spacer("push", .Fill, .Fixed(1.0))
                 say(mut v, "c", "${w.model.folders[folder].total}", MUTED, 11.0)
             }
             .File { node, .. } => {
                 let n = w.model.graph.nodes[node]
                 v.on_click(.Select { node })
                 v.describe_label("${n.path} ${git_of(n)}")
+                row_start(mut v, chosen, left)
                 // A sheet of paper in the colour of the language.
                 let c = ink(language_ink(language_of(n)))
                 let sheet = v.style(ui.Style { bg: .Some(c.color(0.2)), radius: 2.5, border_w: 1.3, border: .Some(c.color()) })
                 v.rect("dot", ui.Box { w: .Fixed(9.0), h: .Fixed(12.0), style: sheet })
                 let mark = w.marks[node]
-                if mark != Mark.Nothing { say(mut v, "m", mark.glyph(), mark.ink(), 10.0) }
-                say(mut v, "n", if s.filtering() || s.side == 1 { n.path } else { n.name })
+                if mark != Mark.Nothing { glyph(mut v, "m", mark.glyph(), mark.ink(), 10.0) }
+                say(mut v, "n", if s.filtering() || s.side == 1 { n.path } else { n.name }, if chosen { 0xffffff } else { 0xdcd8da })
             }
             .Deleted { at } => {
-                say(mut v, "m", "✕", RED, 11.0)
+                row_start(mut v, chosen, left)
+                glyph(mut v, "m", "✕", EMBER, 11.0)
                 say(mut v, "n", w.model.graph.deletedPaths[at], MUTED)
             }
         }
     }
 }
 
+/// A crimson bar for the chosen row, and the room before its contents.
+fn row_start(mut v: ui.View<Msg>, chosen: bool, left: f32) {
+    let st = v.style(ui.Style { bg: if chosen { .Some(rgb(CRIMSON)) } else { .None } })
+    v.rect("bar", ui.Box { w: .Fixed(3.0), h: .Fill, style: st })
+    v.spacer("in", .Fixed(left - 9.0), .Fixed(1.0))
+}
+
 fn folder_icon(mut v: ui.View<Msg>, open: bool) {
     v.stack("icon", ui.Box { w: .Fixed(14.0), h: .Fixed(12.0) }) { mut v =>
         v.decorative()
-        let c = ink(if open { 0xb79bff } else { VIOLET }).color()
+        let c = rgb(if open { EMBER } else { 0xa82534 })
         let out: Vec<ui.engine.TriInst> = []
         push_shape(mut out, [0.5f32, 1.0, 5.0, 1.0, 6.5, 2.8, 0.5, 2.8], c)
         push_shape(mut out, [0.5f32, 2.8, 13.0, 2.8, 13.0, 11.0, 0.5, 11.0], c)
@@ -201,12 +249,12 @@ fn draw_city(s: State, mut v: ui.View<Msg>) {
         v.tris(s.mesh)
         v.describe_label("City of files. Every file is also in the list on the left.")
         if s.world is .Some(w) {
-            let plate = v.style(ui.Style { bg: .Some(ui.Color.srgb(22u8, 16u8, 46u8, 0.82)), radius: 6.0, border_w: 1.0, border: .Some(ui.Color.srgb(139u8, 92u8, 246u8, 0.45)) })
+            let plate = v.style(ui.Style { bg: .Some(ink(0x0e0e10).color(0.86)), radius: 6.0, border_w: 1.0, border: .Some(ink(CRIMSON).color(if s.selected.is_some() { 0.2 } else { 0.42 })) })
             for i in 0..s.labels.len() {
                 let l = s.labels[i]
                 v.stack_ix(i, ui.Box { w: .Hug, h: .Hug, pad: pad(l.x, l.y, 0.0, 0.0) }) { mut v =>
                     v.row("p", ui.Box { w: .Hug, h: .Hug, pad: pad(5.0, 1.0, 5.0, 1.0), style: plate }) { mut v =>
-                        say(mut v, "t", w.model.folders[l.folder].name, if l.strong { TEXT } else { 0xc4bde6 }, 11.5, ui.FACE_MEDIUM)
+                        say(mut v, "t", w.model.folders[l.folder].name, if l.strong { TEXT } else { 0xbdb8bb }, 11.5, ui.FACE_MEDIUM)
                     }
                 }
             }
@@ -255,12 +303,14 @@ fn folder_name(root: str) -> str {
 /// The screen before a project is shown.
 fn draw_start(title: str, body: str, can_open: bool, mut v: ui.View<Msg>) {
     v.col("start", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center, pad: pad(0.0, 0.0, 0.0, 150.0) }) { mut v =>
-        say(mut v, "title", title, TEXT, 30.0, ui.FACE_SEMIBOLD)
+        logo(mut v, 92.0)
+        v.spacer("air0", .Fixed(1.0), .Fixed(6.0))
+        say(mut v, "title", title, TEXT, 34.0, ui.FACE_BOLD)
         v.describe_heading()
         say(mut v, "body", body, MUTED, 14.0)
         if can_open {
             v.spacer("air", .Fixed(1.0), .Fixed(10.0))
-            bright_button(mut v, "choose", "Open a folder", true, .PickFolder)
+            button(mut v, "choose", "Open a folder", .PickFolder, .Hero, .Some(.Folder))
             v.spacer("air2", .Fixed(1.0), .Fixed(4.0))
             say(mut v, "safe", "Nothing leaves your computer, and no code in the folder is run.", MUTED, 12.0)
         }
@@ -294,10 +344,15 @@ fn draw_right(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-fn heading(mut v: ui.View<Msg>, key: str, text: str) {
-    v.spacer("$key-gap", .Fill, .Fixed(7.0))
-    say(mut v, key, text, MUTED, 11.0, ui.FACE_SEMIBOLD)
-    v.describe_heading()
+/// The title of a part, after a small bar. The bar has the colour that the part has in the city.
+fn heading(mut v: ui.View<Msg>, key: str, text: str, color: u64 = CRIMSON) {
+    v.spacer("$key-gap", .Fill, .Fixed(6.0))
+    v.row(key, ui.Box { w: .Fill, h: .Fixed(18.0), gap: 8.0, align: .Center }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(rgb(color)), radius: 1.5 })
+        v.rect("bar", ui.Box { w: .Fixed(3.0), h: .Fixed(11.0), style: st })
+        say(mut v, "t", text, 0xcfcacd, 11.0, ui.FACE_SEMIBOLD)
+        v.describe_heading()
+    }
 }
 
 fn fact(mut v: ui.View<Msg>, key: str, name: str, value: str, color: u64 = TEXT) {
@@ -319,17 +374,23 @@ fn git_text(w: World) -> str {
     }
 }
 
+/// A sign in the middle of a fixed width, so that the words after different signs line up.
+fn glyph(mut v: ui.View<Msg>, key: str, what: str, color: u64, size: f32) {
+    let st = v.style(ui.Style { font: ui.Font.aligned(size, ui.FACE_REGULAR, .Center), color: .Some(rgb(color)) })
+    v.text_box(key, what, .Fixed(12.0), .Hug, st)
+}
+
 fn sign(mut v: ui.View<Msg>, mark: Mark, what: str) {
     v.row("sign-$what", ui.Box { w: .Fill, h: .Fixed(19.0), align: .Center, gap: 10.0 }) { mut v =>
-        say(mut v, "g", mark.glyph(), mark.ink(), 12.5)
+        glyph(mut v, "g", mark.glyph(), mark.ink(), 12.5)
         say(mut v, "t", what)
     }
 }
 
-fn tile(mut v: ui.View<Msg>, key: str, count: u64, what: str) {
-    let st = v.style(ui.Style { bg: .Some(rgb(0x151228)), radius: 8.0 })
-    v.col(key, ui.Box { w: .Fill, h: .Fill, justify: .Center, pad: pad(12.0, 0.0, 8.0, 0.0), style: st }) { mut v =>
-        say(mut v, "n", grouped(count), TEXT, 18.0, ui.FACE_SEMIBOLD)
+fn tile(s: State, mut v: ui.View<Msg>, key: str, count: u64, what: str, color: u64 = TEXT) {
+    let st = v.style(ui.Style { bg: .Some(rgb(0x1b1b1f)), radius: 8.0, border_w: 1.0, border: .Some(rgb(LINE)) })
+    v.col(key, ui.Box { w: .Fill, h: .Fill, justify: .Center, pad: pad(if s.right_w() < 340.0 { 7.0 } else { 12.0 }, 0.0, 2.0, 0.0), style: st }) { mut v =>
+        say(mut v, "n", grouped(count), if count == 0 { MUTED } else { color }, 19.0, ui.FACE_BOLD)
         say(mut v, "t", what, MUTED, 11.5)
     }
 }
@@ -366,17 +427,17 @@ fn draw_shares(s: State, w: World, mut v: ui.View<Msg>) {
 
 fn draw_overview(s: State, w: World, mut v: ui.View<Msg>) {
     let g = w.model.graph
-    say(mut v, "name", g.project.name, TEXT, 20.0, ui.FACE_SEMIBOLD)
+    say(mut v, "name", g.project.name, TEXT, 22.0, ui.FACE_BOLD)
     v.spacer("air", .Fill, .Fixed(2.0))
-    v.row("tiles", ui.Box { w: .Fill, h: .Fixed(54.0), gap: 8.0 }) { mut v =>
-        tile(mut v, "files", g.stats.files, if g.stats.files == 1 { "file" } else { "files" })
-        tile(mut v, "folders", g.stats.folders, if g.stats.folders == 1 { "folder" } else { "folders" })
-        tile(mut v, "imports", g.stats.edges, if g.stats.edges == 1 { "import" } else { "imports" })
+    v.row("tiles", ui.Box { w: .Fill, h: .Fixed(58.0), gap: 8.0 }) { mut v =>
+        tile(s, mut v, "files", g.stats.files, if g.stats.files == 1 { "file" } else { "files" })
+        tile(s, mut v, "folders", g.stats.folders, if g.stats.folders == 1 { "folder" } else { "folders" })
+        tile(s, mut v, "imports", g.stats.edges, if g.stats.edges == 1 { "import" } else { "imports" })
     }
     draw_shares(s, w, mut v)
     fact(mut v, "outside", "Packages", "${plural(g.stats.externalImports, "import", "imports")} from outside")
     if g.stats.unresolvedImports > 0 { fact(mut v, "lost", "Not found", plural(g.stats.unresolvedImports, "import", "imports"), AMBER) }
-    if !g.diagnostics.is_empty() { fact(mut v, "bad", "Problems", plural(g.diagnostics.len(), "problem", "problems"), RED) }
+    if !g.diagnostics.is_empty() { fact(mut v, "bad", "Problems", plural(g.diagnostics.len(), "problem", "problems"), FAULT) }
     fact(mut v, "git", "Git", git_text(w))
     if g.stats.skipped > 0 { fact(mut v, "skip", "Left out", "${g.stats.skipped} ignored, excluded or unreadable") }
     if w.city.shown_files < g.stats.files { fact(mut v, "block", "Grouped", "${g.stats.files - w.city.shown_files} files are in folder blocks") }
@@ -388,9 +449,14 @@ fn draw_overview(s: State, w: World, mut v: ui.View<Msg>) {
     sign(mut v, .Problem, "Broken code, or a Git conflict")
     if s.paint == 0 {
         v.row("sign-lit", ui.Box { w: .Fill, h: .Fixed(19.0), align: .Center, gap: 10.0 }) { mut v =>
-            let tower = v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(0xf58cf2), to: rgb(0x4f38d8), vertical: true }), radius: 1.5 })
-            v.rect("g", ui.Box { w: .Fixed(10.0), h: .Fixed(14.0), style: tower })
+            let tower = v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(0xff6473), to: rgb(0x4d0a15), vertical: true }), radius: 1.5 })
+            v.rect("g", ui.Box { w: .Fixed(12.0), h: .Fixed(14.0), style: tower })
             say(mut v, "t", if w.lit_by_imports { "Lit tower: among the most imported" } else { "Lit tower: among the longest files" })
+        }
+        v.row("sign-roof", ui.Box { w: .Fill, h: .Fixed(19.0), align: .Center, gap: 10.0 }) { mut v =>
+            let roof = v.style(ui.Style { bg: .Some(rgb(language_ink(if w.languages.is_empty() { "" } else { w.languages[0].0 }))), border_w: 1.3, border: .Some(rgb(CRIMSON)) })
+            v.rect("g", ui.Box { w: .Fixed(12.0), h: .Fixed(10.0), style: roof })
+            say(mut v, "t", "Roof: the language of the file")
         }
     }
 
@@ -405,7 +471,7 @@ fn draw_languages(s: State, w: World, mut v: ui.View<Msg>) {
 
 fn draw_language(s: State, name: str, count: u64, i: u64, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: if s.language == name { .Some(rgb(CHOSEN)) } else { .None }, hover_bg: .Some(rgb(RAISED)), radius: 4.0 })
-    v.row_at("lang", i, ui.Box { w: .Fill, h: .Fixed(22.0), gap: 8.0, align: .Center, pad: pad(6.0, 0.0, 6.0, 0.0), style: st }) { mut v =>
+    v.row_at("lang", i, ui.Box { w: .Fill, h: .Fixed(24.0), gap: 8.0, align: .Center, pad: pad(6.0, 0.0, 6.0, 0.0), style: st }) { mut v =>
         v.on_click(.Language { name: name.clone() })
         v.describe_label("Show only ${language_label(name)}")
         let dot = v.style(ui.Style { bg: .Some(rgb(language_ink(name))), radius: 2.0 })
@@ -449,15 +515,28 @@ fn size_text(bytes: u64) -> str {
 fn limit(s: State, count: u64) -> u64 { if s.show_all { count } else { std.num.min(count, FIRST_ROWS) } }
 
 fn more(s: State, mut v: ui.View<Msg>, key: str, count: u64) {
-    if limit(s, count) < count { button(mut v, key, "Show all $count", true, .ShowAll) }
+    if limit(s, count) < count { button(mut v, key, "Show all $count", .ShowAll) }
 }
 
 fn draw_file(s: State, w: World, at: u64, mut v: ui.View<Msg>) {
     let n = w.model.graph.nodes[at]
     let g = w.model.graph
-    say(mut v, "name", n.name, TEXT, 16.0, ui.FACE_SEMIBOLD)
+    say(mut v, "name", n.name, TEXT, 18.0, ui.FACE_BOLD)
     let st = ink_style(mut v, 11.5, ui.FACE_REGULAR, MUTED)
     v.text_box("path", n.path, .Fill, .Hug, st)
+    let direct: u64 = 0
+    for r in s.reach { if r.depth == 1 { direct += 1 } }
+    let further = s.reach.len() - direct
+    let outs = w.model.out_edges[at]
+    v.spacer("air", .Fill, .Fixed(3.0))
+    v.row("tiles", ui.Box { w: .Fill, h: .Fixed(58.0), gap: 8.0 }) { mut v =>
+        // One word each where the panel is narrow, so that none breaks in two.
+        let tight = s.right_w() < 340.0
+        tile(s, mut v, "in", direct, if tight { "importers" } else { "imported by" }, INCOMING)
+        tile(s, mut v, "far", further, if tight { "indirect" } else { "also affected" })
+        tile(s, mut v, "out", outs.len() + w.model.loose[at].len(), "imports", ACCENT)
+    }
+    v.spacer("air1", .Fill, .Fixed(3.0))
     fact(mut v, "lang", "Language", language_label(language_of(n)))
     fact(mut v, "size", "Size", "${if n.loc is .Some(c) { "${plural(c, "line", "lines")}, " } else { "" }}${size_text(n.bytes ?? 0)}")
     let mark = w.marks[at]
@@ -468,23 +547,20 @@ fn draw_file(s: State, w: World, at: u64, mut v: ui.View<Msg>) {
 
     let problems = w.model.problems[at]
     if !problems.is_empty() {
-        heading(mut v, "h-bad", "PROBLEMS")
+        heading(mut v, "h-bad", "PROBLEMS", FAULT)
         for i in 0..limit(s, problems.len()) {
             let d = g.diagnostics[problems[i]]
-            link_row(mut v, "bad", i, d.message, if d.line is .Some(l) { "line $l" } else { "" }, RED, .Jump { line: d.line ?? 1 })
+            link_row(mut v, "bad", i, d.message, if d.line is .Some(l) { "line $l" } else { "" }, FAULT, .Jump { line: d.line ?? 1 })
         }
     }
 
-    let direct: u64 = 0
-    for r in s.reach { if r.depth == 1 { direct += 1 } }
-    heading(mut v, "h-in", "IMPORTED BY  $direct")
+    heading(mut v, "h-in", "IMPORTED BY  $direct", INCOMING)
     if direct == 0 { say(mut v, "no-in", "No file imports this one", MUTED) }
     for i in 0..limit(s, direct) { let r = s.reach[i]; link_row(mut v, "in", i, g.nodes[r.node].path, "", INCOMING, .Select { node: r.node }) }
     more(s, mut v, "more-in", direct)
 
-    let further = s.reach.len() - direct
     if further > 0 {
-        heading(mut v, "h-far", "MAY ALSO BE AFFECTED  $further")
+        heading(mut v, "h-far", "MAY ALSO BE AFFECTED  $further", 0x8c2a37)
         for i in 0..limit(s, further) {
             let r = s.reach[direct + i]
             link_row(mut v, "far", i, g.nodes[r.node].path, "${r.depth} steps, through ${g.nodes[r.via].name}", TEXT, .Select { node: r.node })
@@ -492,10 +568,9 @@ fn draw_file(s: State, w: World, at: u64, mut v: ui.View<Msg>) {
         more(s, mut v, "more-far", further)
     }
 
-    let outs = w.model.out_edges[at]
     let loose = w.model.loose[at]
     if outs.len() + loose.len() > 0 {
-        heading(mut v, "h-out", "IMPORTS  ${outs.len() + loose.len()}")
+        heading(mut v, "h-out", "IMPORTS  ${outs.len() + loose.len()}", ACCENT)
         for i in 0..limit(s, outs.len()) {
             let e = g.edges[outs[i]]
             let to = w.model.target_of(outs[i])
@@ -544,7 +619,7 @@ const LINE_BYTES: u64 = 240
 fn draw_line(text: str, i: u64, language: str, marked: bool, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: if marked { .Some(rgb(CHOSEN)) } else { .None }, clip_children: true })
     v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(CODE_ROW), align: .Center, pad: pad(0.0, 0.0, 6.0, 0.0), style: st }) { mut v =>
-        let number = v.style(ui.Style { font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO, align: .Right }, color: .Some(rgb(0x5f5a80)) })
+        let number = v.style(ui.Style { font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO, align: .Right }, color: .Some(rgb(0x68646b)) })
         v.text_box("n", "${i + 1}", .Fixed(40.0), .Hug, number)
         v.spacer("g", .Fixed(12.0), .Fixed(1.0))
         let line = text.replace("\t", "    ")
@@ -555,7 +630,7 @@ fn draw_line(text: str, i: u64, language: str, marked: bool, mut v: ui.View<Msg>
         // Wider than the panel, so that a long line is cut at the edge and not squeezed.
         v.row("code", ui.Box { w: .Fixed(2400.0), h: .Fill, align: .Center }) { mut v =>
             for k in 0..parts.len() {
-                let color = match parts[k].tone { .Plain => 0xd6d2ea, .Word => 0xc792ff, .Text => 0x7fe3c4, .Number => 0xffb86b, .Comment => 0x77719b }
+                let color = match parts[k].tone { .Plain => 0xdcd9da, .Word => 0xff7b88, .Text => 0x9ed9b6, .Number => 0xf5c07a, .Comment => 0x807b82 }
                 let code = ink_style(mut v, 11.5, ui.FACE_MONO, color)
                 v.text("c$k", shown[parts[k].start..parts[k].end], code)
             }
@@ -565,7 +640,11 @@ fn draw_line(text: str, i: u64, language: str, marked: bool, mut v: ui.View<Msg>
 
 fn draw_bottom(s: State, mut v: ui.View<Msg>) {
     let st = panel(mut v, PANEL)
-    v.row("bottom", ui.Box { w: .Fill, h: .Fixed(BOTTOM), gap: 16.0, align: .Center, pad: pad(14.0, 0.0, 14.0, 0.0), style: st }) { mut v =>
+    v.col("bottom", ui.Box { w: .Fill, h: .Fixed(BOTTOM), style: st }) { mut v => rule(mut v, "edge"); draw_status(s, mut v) }
+}
+
+fn draw_status(s: State, mut v: ui.View<Msg>) {
+    v.row("bar", ui.Box { w: .Fill, h: .Fill, gap: 16.0, align: .Center, pad: pad(14.0, 0.0, 14.0, 0.0) }) { mut v =>
         // A message matters more than the path and the time when there is no room for all of them.
         let short = s.narrow() && !s.notice.is_empty()
         if !short { say(mut v, "root", if s.root.is_empty() { "No folder open" } else { s.root.clone() }, MUTED, 11.5) }

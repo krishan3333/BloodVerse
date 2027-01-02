@@ -13,34 +13,36 @@ fn channel(v: f32) -> u8 { std.f32.max(0.0, std.f32.min(255.0, v)).to_u8() }
 pub fn Ink.color(i: Ink, alpha: f32 = 1.0) -> ui.Color { ui.Color.srgb(channel(i.r), channel(i.g), channel(i.b), alpha) }
 pub fn rgb(value: u64) -> ui.Color { ink(value).color() }
 
-/// The night over the city: violet above, almost black below.
-pub const SKY: u64 = 0x080713
-pub const SKY_TOP: u64 = 0x1f0a36
+/// The ground colour of the whole program: matte black, and the charcoal panels that lie on it.
+pub const SKY: u64 = 0x080809
 /// Far buildings fade into this.
-pub const HAZE: u64 = 0x120e2a
+pub const HAZE: u64 = 0x100b0d
 /// The dark side of every building that is not lit.
-pub const NIGHT: u64 = 0x151231
-pub const PANEL: u64 = 0x0d0b18
-pub const RAISED: u64 = 0x1a1730
-pub const LINE: u64 = 0x2c2749
-pub const CHOSEN: u64 = 0x2d2257
-pub const TEXT: u64 = 0xeae7f7
-pub const MUTED: u64 = 0x9a95b8
-/// Buttons, tabs and the brand.
-pub const VIOLET: u64 = 0x8b5cf6
-pub const PINK: u64 = 0xf27df0
+pub const NIGHT: u64 = 0x19191d
+pub const PANEL: u64 = 0x151518
+/// A field or a row of tabs, sunk into a panel.
+pub const WELL: u64 = 0x0d0d0f
+pub const RAISED: u64 = 0x202025
+pub const LINE: u64 = 0x2d2d33
+pub const CHOSEN: u64 = 0x38161c
+pub const TEXT: u64 = 0xf4f2f3
+pub const MUTED: u64 = 0xa39fa4
+/// The brand: the main button, what is chosen, and the outlines of the city. `EMBER` is its highlight.
+pub const CRIMSON: u64 = 0xe52a3c
+pub const EMBER: u64 = 0xff5261
 /// What a file imports, and what imports it. The same two colours light the cables in the city.
-pub const ACCENT: u64 = 0x5fe6f5
-pub const INCOMING: u64 = 0xf595ee
-pub const GREEN: u64 = 0x4ade9a
-pub const AMBER: u64 = 0xffc04d
-pub const RED: u64 = 0xff6470
+pub const ACCENT: u64 = 0x46ccff
+pub const INCOMING: u64 = EMBER
+pub const GREEN: u64 = 0x3fdc97
+pub const AMBER: u64 = 0xffbf47
+/// Broken code and conflicts. Red is the brand, so trouble is magenta and can never be taken for it.
+pub const FAULT: u64 = 0xff6ad5
 
 /// A file's state. Each one has its own shape as well as its colour.
 @derive(Copy, Eq)
 pub enum Mark { Nothing, Modified, Added, Problem }
 
-pub fn Mark.ink(m: Mark) -> u64 { match m { .Nothing => MUTED, .Modified => AMBER, .Added => GREEN, .Problem => RED } }
+pub fn Mark.ink(m: Mark) -> u64 { match m { .Nothing => MUTED, .Modified => AMBER, .Added => GREEN, .Problem => FAULT } }
 pub fn Mark.glyph(m: Mark) -> str { match m { .Nothing => "", .Modified => "●", .Added => "▲", .Problem => "◆" } }
 pub fn Mark.rank(m: Mark) -> u64 { match m { .Nothing => 0, .Modified => 1, .Added => 2, .Problem => 3 } }
 
@@ -51,11 +53,11 @@ pub fn mark_of(git: str, has_problem: bool) -> Mark {
 
 pub fn language_ink(name: str) -> u64 {
     match name {
-        "typescript" => 0x58b8ff, "javascript" => 0x5ff0dc, "python" => 0xffd166, "blood" => 0xff6b94, "go" => 0x6fd8ff, "rust" => 0xff9f5e,
-        "java" => 0xffa94d, "kotlin" => 0xb78bff, "swift" => 0xff8a66, "c" => 0x8fb0ff, "cpp" => 0xa79bff, "csharp" => 0x9be36b,
-        "ruby" => 0xff5f7a, "php" => 0x9fa6ff, "vue" => 0x5fe3a1, "svelte" => 0xff7d4d, "css" => 0xd58bff, "html" => 0xff8f5c,
-        "markdown" => 0xa9a4d6, "json" => 0x7f86b8, "yaml" => 0x7f86b8, "toml" => 0x7f86b8, "shell" => 0xa4dc74, "powershell" => 0x6ba4ff,
-        "sql" => 0xe6c36a, _ => 0x7c77a3,
+        "typescript" => 0x58a6f5, "javascript" => 0x4fd0c0, "python" => 0xf7cf5e, "blood" => CRIMSON, "go" => 0x6fcfee, "rust" => 0xf0955a,
+        "java" => 0xf0a24d, "kotlin" => 0xb49af5, "swift" => 0xff9068, "c" => 0x8fabf0, "cpp" => 0x7f97ea, "csharp" => 0x97d86c,
+        "ruby" => 0xf08597, "php" => 0x93a0e8, "vue" => 0x5cd69a, "svelte" => 0xf58256, "css" => 0xee93c6, "html" => 0xf5925f,
+        "markdown" => 0xc4c0c4, "json" => 0x92929c, "yaml" => 0x92929c, "toml" => 0x92929c, "shell" => 0xa4d27a, "powershell" => 0x6f9ef0,
+        "sql" => 0xdcbd6c, _ => 0x85818a,
     }
 }
 

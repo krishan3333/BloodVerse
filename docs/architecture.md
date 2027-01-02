@@ -32,13 +32,32 @@ folder ──> scan ──> jsts / blood_outline ──> resolve ──> graph �
 | --- | --- |
 | `worker.blood` | A background task that scans, watches and reads source, so the window never waits |
 | `state.blood` | What is shown and how each message changes it. It touches no files, so tests can drive it |
-| `mesh.blood` | The city as triangles: dark glass with bright edges, lit towers, cables and their glow. Glow is made of triangles that fade to nothing |
+| `mesh.blood` | The city as triangles: black buildings with crimson edges and roofs in the colour of the language, lit towers, cables and their glow. Glow is made of triangles that fade to nothing |
 | `motion.blood` | The opening animation |
-| `view.blood`, `highlight.blood`, `theme.blood` | Draw the window |
+| `theme.blood` | Every colour that carries a meaning, in one place |
+| `icons.blood` | The logo and the icons on buttons, as triangles |
+| `view.blood`, `highlight.blood` | Draw the window |
 | `main.blood` | Joins them, and opens the system dialogs |
 
 The worker and the window talk over two channels. Blood forbids reading environment variables in a background
 task, so they are read once at the start and passed on.
+
+## Colours
+
+Red is the brand, so it never means trouble. Each meaning has a colour of its own, and Git signs have a shape as well.
+
+| Colour | Constant | Means |
+| --- | --- | --- |
+| `#080809`, `#151518` | `SKY`, `PANEL` | The ground and the panels |
+| `#E52A3C` | `CRIMSON` | The brand: outlines, the main button, what is chosen |
+| `#FF5261` | `EMBER`, `INCOMING` | Highlights, and the files that import the selected one |
+| `#46CCFF` | `ACCENT` | What the selected file imports |
+| `#3FDC97` ▲ | `GREEN` | Added or untracked |
+| `#FFBF47` ● | `AMBER` | Modified or renamed |
+| `#FF6AD5` ◆ | `FAULT` | Broken code, or a Git conflict |
+
+A test keeps them apart. The logo is in `docs/images/logo.svg`, `app/assets/bloodverse.ico` and `icons.blood`. Change all
+three together.
 
 ## Decisions worth knowing
 

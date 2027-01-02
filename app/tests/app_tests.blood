@@ -280,3 +280,48 @@ test "the most imported files are lit, or the longest ones when imports say litt
     let .Some(longest) = plain.at[plain.model.find("b.py") ?? 0] else { assert false; return }
     assert !plain.lit_by_imports && plain.lit[longest]
 }
+
+test "brand, imports, changes and trouble are told apart by colour" {
+    let all = [CRIMSON, ACCENT, GREEN, AMBER, FAULT]
+    for i in 0..all.len() {
+        for k in i + 1..all.len() {
+            let (a, b) = (ink(all[i]), ink(all[k]))
+            assert (a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs() > 120.0
+        }
+    }
+    let signs = [m.ink() for m in [Mark.Modified, Mark.Added, Mark.Problem]]
+    assert signs == [AMBER, GREEN, FAULT] && !signs.contains(INCOMING)
+}
+
+test "the search field takes the keyboard, and its cross clears it" {
+    let s = opened()?
+    let w = ui.Scene.open<Msg>(64, s.w, s.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Focus { id: search_id() }, draw, act)
+    w.input_with(mut s, .Commit { text: "b.ts" }, draw, act)
+    assert s.search == "b.ts" && s.rows.len() == 1
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let (x, y) = (LEFT - 12.0 - 16.0, TOP + 12.0 + 16.0)
+    w.input_with(mut s, .Down { x, y }, draw, act)
+    w.input_with(mut s, .Up { x, y }, draw, act)
+    assert s.search.is_empty() && s.rows.len() == 3
+}
+
+/// The light in the whole picture.
+fn brightness(s: State) -> f32 {
+    let sum: f32 = 0.0
+    for t in s.mesh { let c = std.simd.f16x4.to_array(t.ink_a); sum += c[0].to_f32() + c[1].to_f32() + c[2].to_f32() }
+    sum
+}
+
+test "the building under the pointer lights up, and goes back" {
+    let s = opened()?
+    let .Some(w) = s.world else { assert false; return }
+    let .Some(b) = w.at[node(s, "src/c.ts")] else { assert false; return }
+    let before = brightness(s)
+    update(mut s, .Hover { at: .Some(b) })
+    assert brightness(s) > before
+    update(mut s, .Hover { at: .None })
+    assert brightness(s) == before
+}
