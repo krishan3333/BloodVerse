@@ -5,7 +5,14 @@ runs:
   steps:
     - name: Fetch a clean Windows in the background
       shell: pwsh
-      run: Start-Process docker -ArgumentList 'pull -q mcr.microsoft.com/windows/server:ltsc2022' -WindowStyle Hidden
+      run: |
+        # The Docker service of a new build machine is sometimes not running yet.
+        for ($i = 0; $i -lt 30 -and (Get-Service docker).Status -ne 'Running'; $i++) {
+          Start-Service docker -ErrorAction SilentlyContinue
+          Start-Sleep 2
+        }
+        Get-Service docker
+        Start-Process docker -ArgumentList 'pull -q mcr.microsoft.com/windows/server:ltsc2022' -WindowStyle Hidden
     - name: Install Blood
       shell: pwsh
       env:

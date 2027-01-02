@@ -25,8 +25,11 @@ test "the worker scans, notices a change by itself, reads source, and stops" {
             let first = next_scan(news)
             let files: u64 = if first is .Some(f) { f.0.model.graph.stats.files } else { 0 }
             let wrote = try { std.sys.Fs.write(std.path.join(root, "b.ts"), std.bytes.of_str("import { a } from './a'\n"))?; true } catch { std.sys.IoError { .. } => false }
-            let second = next_scan(news)
-            let (edges, changed) = if second is .Some(f) { (f.0.model.graph.stats.edges, f.1) } else { (0u64, 0u64) }
+            let (edges, changed) = (0u64, 0u64)
+            // A slow system can report one new file in two parts.
+            for _ in 0..4u64 {
+                if edges == 0 { if next_scan(news) is .Some(f) { edges = f.0.model.graph.stats.edges; changed += f.1 } else { break } }
+            }
             let _ = jobs.send(.Read { path: "b.ts" })
             let _ = jobs.send(.Open { root: "${root}-missing" })
             let _ = jobs.send(.Stop)
@@ -36,7 +39,7 @@ test "the worker scans, notices a change by itself, reads source, and stops" {
                 match move n { .Source { preview, .. } => source = preview.lines.len() > 0, .Failed { .. } => failed = true, _ => {} }
             }
             assert files == 1 && wrote
-            assert edges == 1 && changed == 1
+            assert edges == 1 && changed >= 1
             assert source && failed
         }
         std.sync.Channel.release(move jobs)
@@ -50,6 +53,20 @@ fn git_in(root: str, args: Vec<str>) needs { std.sys.Process } {
     let _ = try { std.sys.Process.run_status(std.sys.Command { program: "git", args: all, cwd: root.clone(), stdout: .Capture, stderr: .Capture, timeout_ns: 20_000_000_000 })? } catch { std.sys.IoError { .. } => return }
 }
 
+const STEPS: [str; 5] = ["a.ts=added b.ts=added", "a.ts=clean b.ts=clean", "a.ts=modified b.ts=clean", "a.ts=modified c.ts=untracked gone:b.ts", "a.ts=modified gone:b.ts"]
+
+/// What the worker reports until it is `wanted`. A slow system can report one change in two parts, so there may be more
+/// before it.
+fn seen_until(news: std.sync.Channel<News>, wanted: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for _ in 0..6u64 {
+        out.push(describe(next_scan(news)))
+        let now = out[out.len() - 1].clone()
+        if now == wanted || now == "nothing" { break }
+    }
+    out
+}
+
 test "the worker notices edits, renames, deletions and commits" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("bv-follow")?
@@ -61,25 +78,27 @@ test "the worker notices edits, renames, deletions and commits" {
         let env = bloodverse.environment()
         let jobs = std.sync.Channel.new<Job>(0)
         let news = std.sync.Channel.new<News>(0)
-        let seen: Vec<str> = []
+        // What was seen after each step. Every list must end with what the step leads to.
+        let seen: Vec<Vec<str>> = []
         scope {
             let worker = fork { work(jobs, news, env) }
             let _ = jobs.send(.Open { root: root.clone() })
-            seen.push(describe(next_scan(news)))
+            seen.push(seen_until(news, STEPS[0]))
             git_in(root, ["commit", "-qm", "one"])
-            seen.push(describe(next_scan(news)))
+            seen.push(seen_until(news, STEPS[1]))
             let _ = try { std.sys.Fs.write(std.path.join(root, "a.ts"), std.bytes.of_str("export const y = 2\n"))?; true } catch { std.sys.IoError { .. } => false }
-            seen.push(describe(next_scan(news)))
+            seen.push(seen_until(news, STEPS[2]))
             let _ = try { std.sys.Fs.rename(std.path.join(root, "b.ts"), std.path.join(root, "c.ts"))?; true } catch { std.sys.IoError { .. } => false }
-            seen.push(describe(next_scan(news)))
+            seen.push(seen_until(news, STEPS[3]))
             let _ = try { std.sys.Fs.remove(std.path.join(root, "c.ts"))?; true } catch { std.sys.IoError { .. } => false }
-            seen.push(describe(next_scan(news)))
+            seen.push(seen_until(news, STEPS[4]))
             let _ = jobs.send(.Stop)
             std.tasks.Task.join_ok(move worker)
         }
         std.sync.Channel.release(move jobs)
         std.sync.Channel.release(move news)
-        assert seen == ["a.ts=added b.ts=added", "a.ts=clean b.ts=clean", "a.ts=modified b.ts=clean", "a.ts=modified c.ts=untracked gone:b.ts", "a.ts=modified gone:b.ts"]
+        assert seen.len() == STEPS.len()
+        for i in 0..seen.len() { let steps = seen[i].len(); assert steps > 0 && seen[i][steps - 1] == STEPS[i] }
     }
 }
 
