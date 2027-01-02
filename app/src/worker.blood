@@ -33,10 +33,10 @@ fn start_watch(root: str) -> Option<watch.Watch> needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => .None }
 }
 
-/// Scans once and says what came of it.
-pub fn scan_once(mut session: bloodverse.Session, move root: str) -> News needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+/// Scans once and says what came of it. With `changed`, only what those paths can have changed.
+pub fn scan_once(mut session: bloodverse.Session, move root: str, changed: Option<Vec<str>> = .None) -> News needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     try {
-        let bloodverse.Update { graph, changes, git_reason, milliseconds } = session.refresh()?
+        let bloodverse.Update { graph, changes, git_reason, milliseconds } = (if changed is .Some(paths) { session.update(paths)? } else { session.refresh()? })
         match move graph {
             .None => .Unchanged { root }
             .Some(g) => .Scanned {
@@ -51,13 +51,13 @@ pub fn scan_once(mut session: bloodverse.Session, move root: str) -> News needs 
 
 /// What a folder's turn ends with.
 enum Next { Open { root: str }, Stop }
-enum Step { Nothing, Scan, End { next: Next } }
+enum Step { Nothing, Scan, Update { paths: Vec<str> }, End { next: Next } }
 
-fn do_job(move job: Job, root: str, news: std.sync.Channel<News>) -> Step needs { std.sys.Fs } {
+fn do_job(move job: Job, mut session: bloodverse.Session, root: str, news: std.sync.Channel<News>) -> Step needs { std.sys.Fs } {
     match move job {
         .Stop => .End { next: .Stop }
         .Open { root: wanted } => .End { next: .Open { root: wanted } }
-        .Rescan => .Scan
+        .Rescan => { session.forget(); .Scan }
         .Read { path } => { let _ = news.send(.Source { root: root.clone(), preview: bloodverse.read_preview(root, path) }); .Nothing }
     }
 }
@@ -76,8 +76,8 @@ fn serve_watched(mut session: bloodverse.Session, mut w: watch.Watch, root: str,
     while true {
         let step: Step = .Nothing
         if !listening {
-            step = do_job(next_job(jobs), root, news)
-        } else if move jobs.try_recv() is .Ok(job) { step = do_job(move job, root, news) } else {
+            step = do_job(next_job(jobs), mut session, root, news)
+        } else if move jobs.try_recv() is .Ok(job) { step = do_job(move job, mut session, root, news) } else {
             events.clear()
             let seen = try { w.next_batch(mut events, LISTEN_MS)? } catch {
                 // The folder may have gone away. The window says that updates are by hand from here on.
@@ -85,7 +85,7 @@ fn serve_watched(mut session: bloodverse.Session, mut w: watch.Watch, root: str,
             }
             let lost: Vec<watch.Overflow> = []
             w.take_overflow(mut lost)
-            if seen > 0 || !lost.is_empty() { step = .Scan }
+            if !lost.is_empty() || !listening { step = .Scan } else if seen > 0 { step = .Update { paths: [e.path.clone() for e in events] } }
             round += 1
             if round % GIT_ROUNDS == 0 {
                 let now = bloodverse.git_stamp(root)
@@ -94,6 +94,7 @@ fn serve_watched(mut session: bloodverse.Session, mut w: watch.Watch, root: str,
         }
         match move step {
             .Nothing => {}
+            .Update { paths } => { let _ = news.send(scan_once(mut session, root.clone(), .Some(paths))) }
             .Scan => { let _ = news.send(scan_once(mut session, root.clone())) }
             .End { next } => return next
         }
@@ -105,8 +106,9 @@ fn serve_plain(mut session: bloodverse.Session, root: str, jobs: std.sync.Channe
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let _ = news.send(scan_once(mut session, root.clone()))
     while true {
-        match do_job(next_job(jobs), root, news) {
+        match do_job(next_job(jobs), mut session, root, news) {
             .Nothing => {}
+            .Update { paths } => { let _ = news.send(scan_once(mut session, root.clone(), .Some(paths))) }
             .Scan => { let _ = news.send(scan_once(mut session, root.clone())) }
             .End { next } => return next
         }

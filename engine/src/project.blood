@@ -7,9 +7,15 @@ pub struct Changes { pub added: Vec<str>, pub changed: Vec<str>, pub removed: Ve
 pub struct Session {
     pub root: str,
     pub name: str,
+    /// The folder as it was asked for. The system reports changes under this name.
+    asked: str,
     limits: Limits,
     git: GitTool,
     known: Map<str, Cached>,
+    seen: Map<str, Seen>,
+    /// The last scan and the last answer of Git, which a small change only corrects.
+    inventory: Option<Inventory>,
+    report: GitReport,
     prints: Map<str, str>,
     last: str,
     revision: u64,
@@ -23,8 +29,8 @@ pub fn open_session(root: str, limits: Limits, env: Vec<(str, str)>) -> Session 
     if std.sys.Fs.lstat(full)?.kind != .Dir { fail std.sys.IoError { kind: .NotDir, path: root.clone() } }
     let name = name_of(full.replace("\\", "/"))
     Session {
-        git: find_git(full, env), name: if name.is_empty() { full.clone() } else { name }, root: full, limits,
-        known: Map.new(), prints: Map.new(), last: "", revision: 0,
+        git: find_git(full, env), name: if name.is_empty() { full.clone() } else { name }, root: full, asked: root.clone(), limits,
+        seen: Map.new(), inventory: .None, report: GitReport { state: "none", reason: "", entries: [] }, known: Map.new(), prints: Map.new(), last: "", revision: 0,
     }
 }
 
@@ -41,10 +47,11 @@ fn compare_prints(before: Map<str, str>, files: Vec<FileEntry>) -> Changes {
 }
 
 /// Matches what every file says to the other files of the scan.
-fn link_files(root: str, inv: Inventory, known: Map<str, Cached>) -> Vec<FileFacts> needs { std.sys.Fs } {
+fn link_files(root: str, inv: Inventory, known: Map<str, Cached>) -> Vec<FileFacts> needs { std.sys.Fs, std.tasks.Tasks } {
     let linker = load_linker(root, inv, known)
+    let linked = std.tasks.par_map_dynamic(inv.files, 32) { f => if known.get_view(f.path) is .Some(k) { Option.Some(linker.link(f.path, f.language, k.parsed)) } else { Option<FileFacts>.None } }
     let facts: Vec<FileFacts> = []
-    for f in inv.files { if known.get_view(f.path) is .Some(k) { facts.push(linker.link(f.path, f.language, k.parsed)) } }
+    for l in move linked { if move l is .Some(f) { facts.push(move f) } }
     facts
 }
 
@@ -58,24 +65,38 @@ fn summary(inv: Inventory, git: GitReport) -> str {
     "${git.state} ${inv.truncated} ${std.json.encode(inv.skipped)} ${h.finish()}"
 }
 
-/// Scans the folder again and links its files. Unchanged files keep their earlier analysis.
+/// Scans the folder again and links its files. Unchanged files are not read, and keep their earlier analysis.
 pub fn Session.refresh(mut p: Session) -> Update
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, EngineError } {
     let started = std.sys.Clock.now()
-    let old = std.mem.replace(mut p.known, Map.new())
+    let memory = Memory { known: std.mem.replace(mut p.known, Map.new()), seen: std.mem.replace(mut p.seen, Map.new()), now: std.sys.Clock.wall().ns }
     let root = p.root.clone()
     let tool = p.git.clone()
     let (found, git) = scope {
-        let status = fork { git_status(tool, root) }
-        let found = try scan_files(root, p.limits, is_windows(), move old)
+        let status = fork { git_status(tool, root, []) }
+        let found = try scan_again(root, p.limits, is_windows(), move memory)
         (found, std.tasks.Task.join_ok(move status))
     }
-    let ScanResult { inventory, parsed } = (move found)?
+    let ScanResult { inventory, parsed, seen } = (move found)?
     p.known = move parsed
+    p.seen = move seen
+    p.finish(move inventory, move git, started)?
+}
+
+/// Forgets what was read, so that the next scan reads every file.
+pub fn Session.forget(mut p: Session) { p.seen = Map.new() }
+
+/// Links the files and makes the graph, unless it would be the same as before.
+fn Session.finish(mut p: Session, move inventory: Inventory, move git: GitReport, started: u64) -> Update
+    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { EngineError } {
+    git.entries.sort_by({ (a: GitFact, b: GitFact) -> Ordering => std.text.cmp(a.path, b.path) })
     let now = summary(inventory, git)
     let changes = compare_prints(p.prints, inventory.files)
+    let reason = git.reason.clone()
     if now == p.last {
-        return Update { graph: .None, changes, git_reason: git.reason.clone(), milliseconds: elapsed_ms(started) }
+        p.inventory = .Some(move inventory)
+        p.report = move git
+        return Update { graph: .None, changes, git_reason: reason, milliseconds: elapsed_ms(started) }
     }
     let facts = link_files(p.root, inventory, p.known)
     let first = p.revision == 0
@@ -83,15 +104,102 @@ pub fn Session.refresh(mut p: Session) -> Update
     p.prints = Map.new()
     for f in inventory.files { p.prints.insert(f.path.clone(), f.fingerprint.clone()) }
     p.last = now
-    let reason = git.reason.clone()
-    let GitReport { state, entries, .. } = move git
-    let graph = build_graph(GraphRequest {
-        schemaVersion: SCHEMA_VERSION, revision: p.revision, projectName: p.name.clone(), gitState: state, inventory, facts, git: entries,
-    })?
+    let request = GraphRequest {
+        schemaVersion: SCHEMA_VERSION, revision: p.revision, projectName: p.name.clone(), gitState: git.state.clone(), inventory, facts, git: git.entries.clone(),
+    }
+    let graph = join_graph(mut request)?
+    let GraphRequest { inventory: kept, .. } = move request
+    p.inventory = .Some(move kept)
+    p.report = move git
     Update {
         graph: .Some(move graph), changes: if first { Changes { added: [], changed: [], removed: [] } } else { move changes },
         git_reason: reason, milliseconds: elapsed_ms(started),
     }
+}
+
+/// More files than this at once are left to a scan.
+const MAX_TOUCHED: u64 = 50
+/// Files that say how others are read, so a change to one is never only about itself.
+const RULE_FILES: [str; 3] = [".gitignore", ".gitattributes", ".gitmodules"]
+
+fn kind_at(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    try { Option.Some(std.sys.Fs.lstat(path)?.kind) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// A path that the system reported, as the scan would name it.
+fn Session.inside(p: Session, path: str) -> Option<str> {
+    let full = path.replace("\\", "/")
+    for root in [p.root.replace("\\", "/"), p.asked.replace("\\", "/")] {
+        if full == root { return .Some("") }
+        let start = if root.ends_with("/") { root.clone() } else { "$root/" }
+        if full.starts_with(start) { return .Some(full[start.len()..full.len()].clone()) }
+    }
+    .None
+}
+
+/// The files among `paths` whose text may have changed. `.None` when anything else may have, such as a new file.
+fn Session.only_edits(p: Session, inv: Inventory, paths: Vec<str>) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let folders: Set<str> = Set.new()
+    for f in inv.folders { let _ = folders.insert(f.clone()) }
+    let out: Set<str> = Set.new()
+    for path in paths {
+        let rel = p.inside(path) ?? return .None
+        if rel.is_empty() { continue }
+        if !is_safe_path(rel) || is_one_of(name_of(rel), RULE_FILES) { return .None }
+        let kind = kind_at(host_path(p.root, rel))
+        // A name that the scan does not know and that is gone again, such as a temporary file, changes nothing.
+        if !folders.contains(rel) && !p.prints.contains(rel) { if kind.is_some() { return .None } else { continue } }
+        if folders.contains(rel) { if kind != Option.Some(std.sys.FileKind.Dir) { return .None } else { continue } }
+        if kind != Option.Some(std.sys.FileKind.File) { return .None }
+        // A folder on the way may have been swapped for a link.
+        let up = parent_of(rel)
+        while !up.is_empty() { if kind_at(host_path(p.root, up)) != Option.Some(std.sys.FileKind.Dir) { return .None }; up = parent_of(up) }
+        let _ = out.insert(rel)
+    }
+    if out.len() > MAX_TOUCHED { return .None }
+    let all: Vec<str> = [k.clone() for k in out.items_view()]
+    all.sort()
+    .Some(all)
+}
+
+/// Brings the graph up to date after the system reported changes at `paths`. When only known files were edited, just those are
+/// read and asked about, and the folders are not walked. Everything else is a scan.
+pub fn Session.update(mut p: Session, paths: Vec<str>) -> Update
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, EngineError } {
+    let started = std.sys.Clock.now()
+    let .Some(inv) = std.mem.replace(mut p.inventory, .None) else { return p.refresh()? }
+    let .Some(edited) = p.only_edits(inv, paths) else { return p.refresh()? }
+    for g in p.report.entries { if g.status == "renamed" && edited.contains(g.path) { return p.refresh()? } }
+    let places: Vec<u64> = []
+    for i in 0..inv.files.len() { if edited.contains(inv.files[i].path) { if inv.files[i].content == "unreadable" { return p.refresh()? }; places.push(i) } }
+    let memory = Memory { known: std.mem.replace(mut p.known, Map.new()), seen: Map.new(), now: std.sys.Clock.wall().ns }
+    let (root, tool, limits) = (p.root.clone(), p.git.clone(), p.limits)
+    let asks = p.report.state == "ok" && !edited.is_empty()
+    let wanted = [e.clone() for e in edited]
+    let (reads, answer) = scope {
+        let status = fork { if asks { Option.Some(git_status(tool, root, wanted)) } else { Option<GitReport>.None } }
+        let reads = [read_entry(root, limits, Found { parent: inv.files[i].parent.clone(), name: inv.files[i].name.clone(), path: inv.files[i].path.clone() }, memory) for i in places]
+        (reads, std.tasks.Task.join_ok(move status))
+    }
+    let Memory { known, .. } = move memory
+    p.known = move known
+    let fine = true
+    let at: u64 = 0
+    for r in move reads {
+        let Read { entry, parsed, seen } = move r
+        if entry.content == "unreadable" { fine = false }
+        let path = entry.path.clone()
+        if move seen is .Some(s) { p.seen.insert(path.clone(), move s) }
+        if move parsed is .Some(new) { p.known.insert(path, Cached { fingerprint: entry.fingerprint.clone(), parsed: move new }) }
+        else if entry.content != "text" { let _ = p.known.remove(path) }
+        inv.files[places[at]] = move entry
+        at += 1
+    }
+    let git = GitReport { state: p.report.state.clone(), reason: p.report.reason.clone(), entries: [] }
+    for g in p.report.entries { if !asks || !edited.contains(g.path) { git.entries.push(g.clone()) } }
+    if move answer is .Some(new) { if new.state == "ok" { for g in new.entries { git.entries.push(g.clone()) } } else { fine = false } }
+    if !fine { return p.refresh()? }
+    p.finish(move inv, move git, started)?
 }
 
 fn elapsed_ms(started: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - started) / 1_000_000 }

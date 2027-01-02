@@ -1,6 +1,6 @@
 namespace app.bench
 
-// Measures the parts of BloodVerse on a made-up project of a given size.
+// Measures the parts of BloodVerse on a made-up project of a given size, or on a folder, which is only read.
 
 /// Writes a project of `files` small modules that import each other, unless it is there already.
 fn make_project(root: str, files: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -17,54 +17,93 @@ fn make_project(root: str, files: u64) needs { std.sys.Fs } fails { std.sys.IoEr
     }
 }
 
-fn since(t: u64) -> str needs { std.sys.Clock } { "${(std.sys.Clock.now() - t) / 1_000_000} ms" }
+const ROUNDS: u64 = 9
 
-fn run(files: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, bloodverse.EngineError } {
+fn micros(from: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - from) / 1000 }
+
+fn in_ms(us: u64) -> str { if us < 10_000 { "${us / 1000}.${us / 100 % 10}" } else { "${us / 1000}" } }
+
+/// The middle value with the lowest and highest, which says more than an average when other programs run too.
+fn spread(move all: Vec<u64>) -> str {
+    all.sort()
+    "${in_ms(all[all.len() / 2])} ms  (${in_ms(all[0])} to ${in_ms(all[all.len() - 1])})"
+}
+
+fn measure(root: str, files: u64, changed: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, bloodverse.EngineError } {
+    let limits = bloodverse.Limits { max_files: files }
+    let first: Vec<u64> = []
+    let world: Option<app.World> = .None
+    let layouts: Vec<u64> = []
+    let s = bloodverse.open_session(root, limits, bloodverse.environment())?
+    for _ in 0..ROUNDS {
+        s = bloodverse.open_session(root, limits, bloodverse.environment())?
+        let t = std.sys.Clock.now()
+        let bloodverse.Update { graph, .. } = s.refresh()?
+        first.push(micros(t))
+        let .Some(g) = move graph else { continue }
+        t = std.sys.Clock.now()
+        world = .Some(app.make_world(move g, "", 0))
+        layouts.push(micros(t))
+    }
+    let .Some(w) = move world else { return "nothing to measure" }
+    let out = "${w.model.graph.stats.files} files, ${w.model.graph.edges.len()} imports, ${w.city.buildings.len()} buildings\n"
+    out.push("first scan           ${spread(move first)}\n")
+    let idle: Vec<u64> = []
+    for _ in 0..ROUNDS { let t = std.sys.Clock.now(); let _ = s.refresh()?; idle.push(micros(t)) }
+    out.push("rescan, no change    ${spread(move idle)}\n")
+    if !changed.is_empty() {
+        let edits: Vec<u64> = []
+        for _ in 0..ROUNDS {
+            std.sys.Fs.write(changed, std.bytes.of_str("export function run0(): number {\n  return ${std.sys.Clock.now()}\n}\n"))?
+            let t = std.sys.Clock.now()
+            let _ = s.refresh()?
+            edits.push(micros(t))
+        }
+        out.push("rescan, one change   ${spread(move edits)}\n")
+        let told: Vec<u64> = []
+        for _ in 0..ROUNDS {
+            std.sys.Fs.write(changed, std.bytes.of_str("export function run0(): number {\n  return ${std.sys.Clock.now()}\n}\n"))?
+            let t = std.sys.Clock.now()
+            let _ = s.update([std.sys.Fs.resolve(changed)?])?
+            told.push(micros(t))
+        }
+        out.push("update of one file   ${spread(move told)}\n")
+    }
+    out.push("index and layout     ${spread(move layouts)}\n")
+    let busy: u64 = 0
+    for i in 0..w.model.in_edges.len() { if w.model.in_edges[i].len() > w.model.in_edges[busy].len() { busy = i } }
+    let window = app.State {}
+    window.show(move w, 0)
+    let picks: Vec<u64> = []
+    for _ in 0..ROUNDS { let t = std.sys.Clock.now(); app.update(mut window, .Select { node: busy }); picks.push(micros(t)); app.update(mut window, .Clear) }
+    app.update(mut window, .Select { node: busy })
+    out.push("select a busy file   ${spread(move picks)}  ${window.reach.len()} files reached\n")
+    app.update(mut window, .Clear)
+    let frames: Vec<u64> = []
+    for _ in 0..200u64 { let t = std.sys.Clock.now(); app.update(mut window, .Turn { dx: 3.0, dy: 0.0 }); frames.push(micros(t)) }
+    out.push("picture for a frame  ${spread(move frames)}  ${window.mesh.len()} triangles")
+    out
+}
+
+fn run(what: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, bloodverse.EngineError } {
+    let files = std.num.parse_u64(what) ?? 0
+    if files == 0 { return measure(what, 10_000, "")? }
     let root = "fixtures/large-generated/blood-$files"
     std.sys.Fs.make_dir_all(root)?
     make_project(root, files)?
-    let s = bloodverse.open_session(root, bloodverse.Limits { max_files: files + 10 }, bloodverse.environment())?
-    let out = "$files files\n"
-    let t = std.sys.Clock.now()
-    let bloodverse.Update { graph, .. } = s.refresh()?
-    out.push("first scan            ${since(t)}\n")
-    let .Some(g) = move graph else { return out }
-    t = std.sys.Clock.now()
-    let _ = s.refresh()?
-    out.push("rescan, no change     ${since(t)}\n")
-    let changed = std.path.join(root, "area0/part0/module0.ts")
-    std.sys.Fs.write(changed, std.bytes.of_str("export function run0(): number {\n  return ${std.sys.Clock.now()}\n}\n"))?
-    t = std.sys.Clock.now()
-    let _ = s.refresh()?
-    out.push("rescan, one change    ${since(t)}\n")
-    t = std.sys.Clock.now()
-    let w = app.make_world(move g, "", 0)
-    out.push("index and layout      ${since(t)}\n")
-    let (edges, buildings) = (w.model.graph.edges.len(), w.city.buildings.len())
-    let busy = w.model.find("area1/part0/module1.ts") ?? 0
-    let window = app.State {}
-    window.show(move w, 0)
-    t = std.sys.Clock.now()
-    app.update(mut window, .Select { node: busy })
-    out.push("select and its impact ${since(t)}, ${window.reach.len()} files reached\n")
-    app.update(mut window, .Clear)
-    t = std.sys.Clock.now()
-    for _ in 0..200u64 { app.update(mut window, .Turn { dx: 3.0, dy: 0.0 }) }
-    out.push("picture for one frame ${(std.sys.Clock.now() - t) / 200_000} us, ${window.mesh.len()} triangles, $buildings buildings, $edges imports")
-    out
+    measure(root, files + 10, std.path.join(root, "area0/part0/module0.ts"))?
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         try {
             let args = std.os.args()
-            let out = run(if args.is_empty() { 1000u64 } else { std.num.parse_u64(args[0])? })?
+            let out = run(if args.is_empty() { "1000" } else { args[0].clone() })?
             std.sys.Stdio.write_out("$out\n")?
             0
         } catch {
             std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("bench: cannot use $path"); 3 },
             bloodverse.EngineError.BadInput { message } => { std.sys.Stdio.eprintln("bench: $message"); 4 },
-            _ => { std.sys.Stdio.eprintln("usage: bloodverse-bench [FILES]"); 2 },
         }
     }
 }

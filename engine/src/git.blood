@@ -141,19 +141,29 @@ fn filters_off(listed: str) -> Vec<(str, str)> {
     out
 }
 
-fn ask_git(exe: str, base: Vec<(str, str)>, root: str) -> Vec<GitFact> needs { std.sys.Process } fails { GitFailed } {
-    let prefix = std.text.from_utf8_lossy(run_git(exe, base, root, ["rev-parse", "--show-prefix"], [])?).trim().clone()
-    let listed = std.text.from_utf8_lossy(run_git(exe, base, root, ["config", "--list", "--show-scope", "--name-only", "-z"], [])?)
-    let out = run_git(exe, base, root, [
-        "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=all", "--", ".", ":(exclude,glob)**/node_modules/**",
-    ], filters_off(listed))?
+/// The status of the folder, or only of the files in `paths`.
+fn ask_git(exe: str, base: Vec<(str, str)>, root: str, paths: Vec<str>) -> Vec<GitFact> needs { std.sys.Process, std.tasks.Tasks } fails { GitFailed } {
+    // Starting Git takes longest, so the two questions are asked at the same time.
+    let (place, config) = scope {
+        let first = fork { try run_git(exe, base, root, ["rev-parse", "--show-prefix"], []) }
+        let config = try run_git(exe, base, root, ["config", "--list", "--show-scope", "--name-only", "-z"], [])
+        (std.tasks.Task.join_ok(move first), config)
+    }
+    let prefix = std.text.from_utf8_lossy((move place)?).trim().clone()
+    let listed = std.text.from_utf8_lossy((move config)?)
+    let args: Vec<str> = ["--literal-pathspecs", "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=all", "--"]
+    if paths.is_empty() {
+        args = ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=all", "--", ".", ":(exclude,glob)**/node_modules/**"]
+    } else { for p in paths { args.push(p.clone()) } }
+    let out = run_git(exe, base, root, args, filters_off(listed))?
     parse_status(std.text.from_utf8_lossy(out), prefix)
 }
 
 /// Read-only Git status of `root`.
-pub fn git_status(tool: GitTool, root: str) -> GitReport needs { std.sys.Process } {
+/// With `paths`, only of those files.
+pub fn git_status(tool: GitTool, root: str, paths: Vec<str>) -> GitReport needs { std.sys.Process, std.tasks.Tasks } {
     let .Some(program) = tool.exe.clone() else { return GitReport { state: "unavailable", reason: "Git was not found on PATH.", entries: [] } }
-    try { GitReport { state: "ok", reason: "", entries: ask_git(program, tool.env, root)? } } catch {
+    try { GitReport { state: "ok", reason: "", entries: ask_git(program, tool.env, root, paths)? } } catch {
         GitFailed { message } => if std.text.ascii_lower_str(message).contains("not a git repository") {
             GitReport { state: "none", reason: "This folder is not in a Git repository.", entries: [] }
         } else { GitReport { state: "unavailable", reason: message.clone(), entries: [] } },

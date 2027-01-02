@@ -52,7 +52,10 @@ fn unique_edges(move edges: Vec<Edge>) -> Vec<Edge> {
 }
 
 /// Joins an inventory with adapter and Git facts into one validated, sorted graph.
-pub fn build_graph(req: GraphRequest) -> Graph fails { EngineError } {
+pub fn build_graph(req: GraphRequest) -> Graph fails { EngineError } { let own = req.clone(); join_graph(mut own)? }
+
+/// The same, but the outlines are moved out of the request and into the graph.
+fn join_graph(mut req: GraphRequest) -> Graph fails { EngineError } {
     if req.schemaVersion != SCHEMA_VERSION || req.inventory.schemaVersion != SCHEMA_VERSION {
         fail .BadInput { message: "unsupported schemaVersion" }
     }
@@ -93,7 +96,7 @@ pub fn build_graph(req: GraphRequest) -> Graph fails { EngineError } {
             n.analysis = .Some(req.facts[i].analysis.clone())
             n.analysisReason = req.facts[i].reason.clone()
             n.package = req.facts[i].package.clone()
-            n.symbols = req.facts[i].symbols.clone()
+            n.symbols = std.mem.replace(mut req.facts[i].symbols, [])
         }
         nodes.push(n)
     }

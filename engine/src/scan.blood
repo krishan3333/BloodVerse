@@ -9,7 +9,6 @@ priv struct Found { parent: str, name: str, path: str }
 priv struct Scan {
     root: str,
     limits: Limits,
-    ignore: walk.Ignore,
     found: Vec<Found>,
     folders: Vec<str>,
     skipped: SkipCounts,
@@ -17,14 +16,23 @@ priv struct Scan {
     truncated: bool,
 }
 
-priv struct Inspected { bytes: u64, loc: Option<u64>, content: str, fingerprint: str, parsed: Option<Parsed> = .None }
+priv struct Inspected { bytes: u64, loc: Option<u64>, content: str, fingerprint: str, parsed: Option<Parsed> = .None, stat: Option<std.sys.Stat> = .None }
 
 /// Analysis of files by path, with the fingerprint each one was made from.
 pub struct Cached { fingerprint: str, parsed: Parsed }
 
-priv struct Read { entry: FileEntry, parsed: Option<Parsed> }
+/// What a file was when it was read. When size, times and identity are still the same, it is not read again.
+pub struct Seen { stat: std.sys.Stat, settled: bool, loc: Option<u64>, content: str, fingerprint: str }
 
-pub struct ScanResult { pub inventory: Inventory, pub parsed: Map<str, Cached> }
+/// A file that changed this shortly before it was read may change again without a new time.
+const SETTLED_NS: i64 = 3_000_000_000
+
+/// What earlier scans learned. `now` is the time on the clock, or 0 to read every file.
+pub struct Memory { known: Map<str, Cached>, seen: Map<str, Seen>, now: i64 }
+
+priv struct Read { entry: FileEntry, parsed: Option<Parsed>, seen: Option<Seen> }
+
+pub struct ScanResult { pub inventory: Inventory, pub parsed: Map<str, Cached>, seen: Map<str, Seen> }
 
 /// Lines in `data`: every `\n`, plus a last line with no newline at its end.
 pub fn count_lines(data: [u8]) -> u64 {
@@ -50,26 +58,29 @@ fn child_path(rel: str, name: str) -> str {
     if rel.is_empty() { name.clone() } else { "$rel/$name" }
 }
 
-fn inspect(full: str, f: Found, limits: Limits, known: Map<str, Cached>) -> Inspected needs { std.sys.Fs } fails { std.sys.IoError } {
+fn inspect(full: str, f: Found, limits: Limits, m: Memory) -> Inspected needs { std.sys.Fs } fails { std.sys.IoError } {
     let st = std.sys.Fs.lstat(full)?
+    if m.seen.get_view(f.path) is .Some(old) {
+        if m.now != 0 && old.settled && old.stat == st { return Inspected { bytes: st.len, loc: old.loc, content: old.content.clone(), fingerprint: old.fingerprint.clone(), stat: .Some(st) } }
+    }
     let by_time = "s${st.len}-${st.modified.ns}"
     if st.len > limits.max_file_bytes {
-        return Inspected { bytes: st.len, loc: .None, content: "large", fingerprint: by_time }
+        return Inspected { bytes: st.len, loc: .None, content: "large", fingerprint: by_time, stat: .Some(st) }
     }
     let data = std.sys.Fs.read_regular_bounded_nofollow(full, limits.max_file_bytes)?
     let h = std.hash.Xxh64.new(0)
     h.update(data)
     let fingerprint = "x${h.finish()}"
     if looks_binary(data) {
-        return Inspected { bytes: data.len(), loc: .None, content: "binary", fingerprint }
+        return Inspected { bytes: data.len(), loc: .None, content: "binary", fingerprint, stat: .Some(st) }
     }
     let parsed: Option<Parsed> = .None
     let language = detect_language(f.name)
     if is_analysed(language) {
-        let same = if known.get_view(f.path) is .Some(k) { k.fingerprint == fingerprint } else { false }
+        let same = if m.known.get_view(f.path) is .Some(k) { k.fingerprint == fingerprint } else { false }
         if !same { parsed = .Some(read_code(f.path, language, data)) }
     }
-    Inspected { bytes: data.len(), loc: .Some(count_lines(data)), content: "text", fingerprint, parsed }
+    Inspected { bytes: data.len(), loc: .Some(count_lines(data)), content: "text", fingerprint, parsed, stat: .Some(st) }
 }
 
 fn note(mut s: Scan, path: str, reason: str) {
@@ -77,25 +88,22 @@ fn note(mut s: Scan, path: str, reason: str) {
     s.notes.push(ScanNote { path: path.clone(), reason: reason.clone() })
 }
 
-fn add_ignore_rules(mut s: Scan, rel: str, path: str) needs { std.sys.Fs } {
-    try {
-        let data = std.sys.Fs.read_regular_bounded_nofollow(host_path(s.root, path), s.limits.max_file_bytes)?
-        s.ignore.add(rel, std.text.from_utf8_lossy(data))
-    } catch {
-        std.sys.IoError { .. } => note(mut s, path, "ignore file could not be read; its rules were not applied"),
-    }
-}
-
-fn read_entry(root: str, limits: Limits, f: Found, known: Map<str, Cached>) -> Read needs { std.sys.Fs } {
-    let got = try { inspect(host_path(root, f.path), f, limits, known)? } catch {
+fn read_entry(root: str, limits: Limits, f: Found, m: Memory) -> Read needs { std.sys.Fs } {
+    let got = try { inspect(host_path(root, f.path), f, limits, m)? } catch {
         std.sys.IoError { .. } => Inspected { bytes: 0, loc: .None, content: "unreadable", fingerprint: "unreadable" },
     }
-    let Inspected { bytes, loc, content, fingerprint, parsed } = move got
+    let Inspected { bytes, loc, content, fingerprint, parsed, stat } = move got
+    let seen: Option<Seen> = .None
+    if stat is .Some(st) {
+        let settled = st.changed.ns != 0 && m.now - std.num.max(st.changed.ns, st.modified.ns) > SETTLED_NS
+        seen = .Some(Seen { stat: st, settled, loc, content: content.clone(), fingerprint: fingerprint.clone() })
+    }
     Read {
         entry: FileEntry {
             path: f.path.clone(), name: f.name.clone(), parent: f.parent.clone(), language: detect_language(f.name), bytes, loc, content, fingerprint,
         },
         parsed,
+        seen,
     }
 }
 
@@ -103,30 +111,45 @@ fn is_real_folder(full: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.lstat(full)?.kind == .Dir } catch { std.sys.IoError { .. } => false }
 }
 
-fn visit(mut s: Scan, rel: str, depth: u64) needs { std.sys.Fs } {
-    let full = host_path(s.root, rel)
+/// The rules of every `.gitignore` from the root down to a folder. Most folders share those of the folder above.
+priv struct Rules { texts: Vec<(str, str)>, ignore: walk.Ignore }
+
+fn rules_from(move texts: Vec<(str, str)>, fold_case: bool) -> Rules {
+    let ignore = walk.Ignore.empty()
+    if fold_case { ignore.set_fold(.Insensitive) }
+    for t in texts { ignore.add(t.0, t.1) }
+    Rules { texts, ignore }
+}
+
+/// A folder to list, and the rules that hold for it.
+priv struct Place { rel: str, rules: u64 }
+
+/// What a folder holds. `problem` says why it could not be listed.
+priv struct Listing { entries: Vec<std.sys.DirEntry>, problem: str = "", rules: Option<str> = .None, rules_failed: bool = false }
+
+fn list_folder(root: str, limits: Limits, rel: str) -> Listing needs { std.sys.Fs } {
+    let full = host_path(root, rel)
     // Looked at again right before listing, in case the folder was swapped for a link meanwhile.
-    if !is_real_folder(full) {
-        note(mut s, rel, "folder changed during the scan")
-        return
-    }
-    if depth > s.limits.max_depth {
-        note(mut s, rel, "folder is nested too deeply")
-        return
-    }
+    if !is_real_folder(full) { return Listing { entries: [], problem: "folder changed during the scan" } }
     let entries = try { std.sys.Fs.list(full)? } catch {
-        std.sys.IoError { .. } => {
-            note(mut s, rel, "folder could not be listed")
-            return
-        },
+        std.sys.IoError { .. } => { return Listing { entries: [], problem: "folder could not be listed" } },
     }
     entries.sort_by({ (a: std.sys.DirEntry, b: std.sys.DirEntry) -> Ordering => std.text.cmp(a.name, b.name) })
-    let mark = s.ignore.mark()
-    for e in entries {
-        if e.name == ".gitignore" && e.kind == .File { add_ignore_rules(mut s, rel, child_path(rel, e.name)) }
+    let out = Listing { entries }
+    for e in out.entries {
+        if e.name != ".gitignore" || e.kind != .File { continue }
+        try {
+            let data = std.sys.Fs.read_regular_bounded_nofollow(host_path(root, child_path(rel, e.name)), limits.max_file_bytes)?
+            out.rules = .Some(std.text.from_utf8_lossy(data))
+        } catch { std.sys.IoError { .. } => { out.rules_failed = true } }
     }
+    out
+}
+
+/// Sorts what one folder holds into files to read, folders for the next round, and things that are left out.
+fn take_entries(mut s: Scan, rel: str, entries: Vec<std.sys.DirEntry>, ignore: walk.Ignore, rules: u64, mut next: Vec<Place>) {
     for e in entries {
-        if s.truncated { break }
+        if s.truncated { return }
         let path = child_path(rel, e.name)
         match e.kind {
             .Symlink => { s.skipped.links += 1 },
@@ -136,27 +159,57 @@ fn visit(mut s: Scan, rel: str, depth: u64) needs { std.sys.Fs } {
                     s.skipped.excluded += 1
                 } else if is_denied_folder(e.name) {
                     s.skipped.denied += 1
-                } else if s.ignore.ignored(path, .Dir) {
+                } else if ignore.ignored(path, .Dir) {
                     s.skipped.ignored += 1
                 } else {
                     s.folders.push(path.clone())
-                    visit(mut s, path, depth + 1)
+                    next.push(Place { rel: path, rules })
                 }
             },
             .File => {
                 if is_denied_file(e.name) {
                     s.skipped.denied += 1
-                } else if s.ignore.ignored(path, .File) {
+                } else if ignore.ignored(path, .File) {
                     s.skipped.ignored += 1
                 } else if s.found.len() >= s.limits.max_files {
                     s.truncated = true
                 } else {
-                    s.found.push(Found { parent: rel.clone(), name: e.name.clone(), path: path.clone() })
+                    s.found.push(Found { parent: rel.clone(), name: e.name.clone(), path })
                 }
             },
         }
     }
-    s.ignore.rewind(mark)
+}
+
+/// Finds the files, one level of folders after another. The folders of a level are listed at the same time, because Windows
+/// takes up to a quarter of a millisecond for each.
+fn walk_folders(mut s: Scan, fold_case: bool) needs { std.sys.Fs, std.tasks.Tasks } {
+    let (root, limits) = (s.root.clone(), s.limits)
+    let sets: Vec<Rules> = [rules_from([], fold_case)]
+    let level: Vec<Place> = [Place { rel: "", rules: 0 }]
+    let depth: u64 = 0
+    while !level.is_empty() && !s.truncated {
+        if depth > limits.max_depth {
+            for p in level { note(mut s, p.rel, "folder is nested too deeply") }
+            return
+        }
+        let listings = std.tasks.par_map_dynamic(level, 4) { p => list_folder(root, limits, p.rel) }
+        let next: Vec<Place> = []
+        for i in 0..level.len() {
+            let (rel, rules) = (level[i].rel.clone(), level[i].rules)
+            if !listings[i].problem.is_empty() { note(mut s, rel, listings[i].problem); continue }
+            if listings[i].rules_failed { note(mut s, child_path(rel, ".gitignore"), "ignore file could not be read; its rules were not applied") }
+            if listings[i].rules is .Some(text) {
+                let texts: Vec<(str, str)> = [(t.0.clone(), t.1.clone()) for t in sets[rules].texts]
+                texts.push((rel.clone(), text.clone()))
+                rules = sets.len()
+                sets.push(rules_from(move texts, fold_case))
+            }
+            take_entries(mut s, rel, listings[i].entries, sets[rules].ignore, rules, mut next)
+        }
+        level = move next
+        depth += 1
+    }
 }
 
 /// The files and folders under `root`, without analysis of their contents.
@@ -173,25 +226,31 @@ pub fn scan(root: str, limits: Limits, fold_case: bool) -> Inventory
 /// unsigned program opens, so reading a fresh clone one file at a time would take minutes.
 pub fn scan_files(root: str, limits: Limits, fold_case: bool, move known: Map<str, Cached>) -> ScanResult
     needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    scan_again(root, limits, fold_case, Memory { known, seen: Map.new(), now: 0 })?
+}
+
+/// Scans with what earlier scans learned: files that did not change are neither read nor analysed again.
+fn scan_again(root: str, limits: Limits, fold_case: bool, move memory: Memory) -> ScanResult
+    needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     if std.sys.Fs.lstat(root)?.kind != .Dir { fail std.sys.IoError { kind: .NotDir, path: root.clone() } }
-    let ignore = walk.Ignore.empty()
-    if fold_case { ignore.set_fold(.Insensitive) }
     let s = Scan {
         root: root.clone(),
         limits,
-        ignore,
         found: [],
         folders: [],
         skipped: SkipCounts {},
         notes: [],
         truncated: false,
     }
-    visit(mut s, "", 0)
-    let reads = std.tasks.par_map_dynamic(s.found, 4) { f => read_entry(root, limits, f, known) }
+    walk_folders(mut s, fold_case)
+    let reads = std.tasks.par_map_dynamic(s.found, 4) { f => read_entry(root, limits, f, memory) }
+    let Memory { known, .. } = move memory
+    let seen: Map<str, Seen> = Map.new()
     let files: Vec<FileEntry> = []
     let parsed: Map<str, Cached> = Map.new()
     for r in move reads {
-        let Read { entry, parsed: fresh } = move r
+        let Read { entry, parsed: fresh, seen: look } = move r
+        if move look is .Some(l) { seen.insert(entry.path.clone(), move l) }
         if entry.content == "unreadable" { note(mut s, entry.path, "file could not be read") }
         if move fresh is .Some(p) {
             parsed.insert(entry.path.clone(), Cached { fingerprint: entry.fingerprint.clone(), parsed: move p })
@@ -204,5 +263,5 @@ pub fn scan_files(root: str, limits: Limits, fold_case: bool, move known: Map<st
     files.sort_by({ (a: FileEntry, b: FileEntry) -> Ordering => std.text.cmp(a.path, b.path) })
     folders.sort()
     let inventory = Inventory { schemaVersion: SCHEMA_VERSION, engineVersion: ENGINE_VERSION, files, folders, skipped, notes, truncated }
-    ScanResult { inventory, parsed }
+    ScanResult { inventory, parsed, seen }
 }

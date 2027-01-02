@@ -2,7 +2,7 @@ namespace bloodverse
 
 // These tests run the real Git program in temporary folders.
 
-fn status_of(root: str) -> GitReport needs { std.sys.Process, std.sys.Env, std.sys.Fs } { git_status(find_git("/nowhere-at-all", environment()), root) }
+fn status_of(root: str) -> GitReport needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.tasks.Tasks } { git_status(find_git("/nowhere-at-all", environment()), root, []) }
 
 fn run_in(root: str, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError } {
     let all: Vec<str> = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false"]
@@ -29,7 +29,7 @@ fn statuses(r: GitReport) -> str {
 }
 
 test "git reports each kind of change, with spaces and Unicode" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("bv-git")?
         defer t.close()?
         let root = t.path().clone()
@@ -51,7 +51,7 @@ test "git reports each kind of change, with spaces and Unicode" {
 }
 
 test "git paths are relative to a scanned subfolder" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("bv-sub")?
         defer t.close()?
         let root = t.path().clone()
@@ -66,17 +66,17 @@ test "git paths are relative to a scanned subfolder" {
 }
 
 test "a folder without Git, and a missing Git program, are said so" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("bv-none")?
         defer t.close()?
         assert status_of(t.path()).state == "none"
-        assert git_status(GitTool { exe: .None, env: [] }, t.path()).state == "unavailable"
-        assert git_status(GitTool { exe: .Some("/no/such/git"), env: [] }, t.path()).state == "unavailable"
+        assert git_status(GitTool { exe: .None, env: [] }, t.path(), []).state == "unavailable"
+        assert git_status(GitTool { exe: .Some("/no/such/git"), env: [] }, t.path(), []).state == "unavailable"
     }
 }
 
 test "a hostile repository cannot run its filters, monitor or hooks" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("bv-evil")?
         defer t.close()?
         let root = std.path.join(t.path(), "repo")
@@ -99,7 +99,7 @@ test "a hostile repository cannot run its filters, monitor or hooks" {
 }
 
 test "a scanned folder cannot supply the git program" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("bv-path")?
         defer t.close()?
         let root = std.path.join(t.path(), "repo")
@@ -148,7 +148,7 @@ test "a session links files, notices every kind of change and ignores none" {
 }
 
 test "previews are capped, and hidden or outside paths are refused" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("bv-read")?
         defer t.close()?
         let root = std.path.join(t.path(), "repo")
@@ -166,5 +166,86 @@ test "previews are capped, and hidden or outside paths are refused" {
         for bad in [".env", "../outside.ts", "..\\outside.ts", "a.ts:stream", "/a.ts", "missing.ts"] {
             assert read_preview(root, bad).reason.starts_with("Not shown") && read_preview(root, bad).lines.is_empty()
         }
+    }
+}
+
+/// The graph as text, without the number that counts up.
+fn graph_text(move u: Update) -> str { if move u.graph is .Some(g) { g.revision = 0; std.json.encode(g) } else { "" } }
+
+test "an update of some files gives the graph that a scan from the start gives" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("bv-update")?
+        defer t.close()?
+        let root = t.path().clone()
+        save(root, "src/a.ts", "import './b'")?
+        save(root, "src/b.ts", "export const b = 1")?
+        save(root, "src/c.py", "import os")?
+        save(root, "src/old.ts", "export const a_long_enough_line_for_a_rename = 1\n")?
+        save(root, ".gitignore", "*.log\n")?
+        start_repo(root)?
+        run_in(root, ["mv", "src/old.ts", "src/new.ts"])?
+        let s = open_session(root, Limits {}, environment())?
+        let _ = s.refresh()?
+        let seen: Map<str, str> = Map.new()
+        // Each step writes a file, or removes it when there is no text, and then says so.
+        let steps: Vec<(str, str)> = [
+            ("src/b.ts", "import './c'\nexport function two() {}\n"), ("src/a.ts", "import './b"), ("src/b.ts", "export const b = 1"), ("src/c.py", "def f(): pass\n"), ("src/new.ts", "import './a'"),
+            ("src/fresh.ts", "import './a'"), ("src/fresh.ts", ""), ("src/b.ts", "\0binary"), ("src/b.ts", "import './a'"), (".gitignore", "*.py\n"), ("x.log", "ignored"), ("deep/er/z.ts", "import '../../src/a'"), ("deep/er/z.ts", "let z"),
+        ]
+        for step in steps {
+            let full = std.path.join(root, step.0)
+            if step.1.is_empty() { std.sys.Fs.remove(full)? } else { save(root, step.0, step.1)? }
+            // Paths come with the separators of the system, and with names that are gone again.
+            let quick = graph_text(s.update([full, std.path.join(root, "src/b.ts~"), std.path.join(root, "src")])?)
+            let anew = open_session(root, Limits {}, environment())?
+            let whole = graph_text(anew.refresh()?)
+            if quick.is_empty() { assert (seen.get("last") ?? "") == whole } else { std.test.assert_eq(step.0, quick, whole) }
+            seen.insert("last", whole)
+        }
+        assert s.update([])?.graph.is_none() && s.refresh()?.graph.is_none()
+    }
+}
+
+test "only edits of known files are updated without a scan" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("bv-only")?
+        defer t.close()?
+        let root = t.path().clone()
+        save(root, "src/a.ts", "a")?
+        save(root, "new.ts", "a")?
+        let s = open_session(root, Limits {}, environment())?
+        let _ = s.refresh()?
+        save(root, "late.ts", "a")?
+        let inv = s.inventory.clone() ?? scan(root, Limits {}, true)?
+        let a = std.path.join(root, "src/a.ts")
+        assert s.only_edits(inv, [a.clone(), a.clone(), std.path.join(root, "src"), root.clone(), std.path.join(root, "gone.tmp")]) == Option.Some(["src/a.ts"])
+        for other in [std.path.join(root, "late.ts"), std.path.join(root, ".gitignore"), std.path.join(t.path(), "../elsewhere"), "$root-beside/x"] { assert s.only_edits(inv, [a.clone(), other.clone()]).is_none() }
+        std.sys.Fs.remove(a)?
+        assert s.only_edits(inv, [a.clone()]).is_none()
+    }
+}
+
+test "a file is read again when anything about it changed, and always after forgetting" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("bv-seen")?
+        defer t.close()?
+        let root = t.path().clone()
+        save(root, "a.ts", "one")?
+        let later = std.sys.Clock.wall().ns + 60_000_000_000
+        let first = scan_again(root, Limits {}, true, Memory { known: Map.new(), seen: Map.new(), now: later })?
+        let old = first.seen.get("a.ts")?
+        assert old.settled
+        // The same size and the old name of the file: only its times and identity tell.
+        let lied = old.clone()
+        lied.fingerprint = "remembered"
+        let trust: Map<str, Seen> = Map.new()
+        trust.insert("a.ts", lied.clone())
+        assert scan_again(root, Limits {}, true, Memory { known: Map.new(), seen: trust.clone(), now: later })?.inventory.files[0].fingerprint == "remembered"
+        assert scan_again(root, Limits {}, true, Memory { known: Map.new(), seen: trust.clone(), now: 0 })?.inventory.files[0].fingerprint == old.fingerprint
+        save(root, "a.ts", "two")?
+        let after = scan_again(root, Limits {}, true, Memory { known: Map.new(), seen: trust.clone(), now: later })?.inventory.files[0].fingerprint.clone()
+        assert after != "remembered" && after != old.fingerprint
+        // A file that has only just changed is not trusted yet.
+        assert !(scan_again(root, Limits {}, true, Memory { known: Map.new(), seen: Map.new(), now: std.sys.Clock.wall().ns })?.seen.get("a.ts")?).settled
     }
 }
