@@ -16,6 +16,15 @@ runs:
         $bin = (Get-ChildItem "$env:RUNNER_TEMP/blood" -Recurse -Filter blood.exe)[0].DirectoryName
         $bin >> $env:GITHUB_PATH
         & "$bin/blood.exe" --version
+    - name: Keep only the Windows SDK that Blood 0.0.26 accepts
+      shell: pwsh
+      run: |
+        # It refuses the inline assembly in the headers of SDK 10.0.26100. This changes the throwaway build machine only.
+        foreach ($part in 'Include', 'Lib') {
+          $sdk = "${env:ProgramFiles(x86)}/Windows Kits/10/$part"
+          if (-not (Test-Path "$sdk/10.0.22621.0")) { throw "SDK 10.0.22621.0 is missing in $sdk" }
+          Get-ChildItem $sdk -Directory | Where-Object Name -ne '10.0.22621.0' | Remove-Item -Recurse -Force
+        }
     - name: Fetch packages
       shell: pwsh
       run: blood pkg fetch --frozen || blood pkg fetch

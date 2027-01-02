@@ -17,6 +17,9 @@ signatures. Run them inside `app/` to see the `ui` packages.
 
 ## Found out about Blood 0.0.26
 
+- It refuses the headers of Windows SDK 10.0.26100 ("inline assembly keyword `__asm__` is not allowed"). Use 10.0.22621.
+- The default processor is `x86-64-v3`, which needs AVX2. `build.ps1` sets `BLOOD_CPU=x86-64`.
+- Finished programs need `vcruntime140.dll`, which a fresh Windows does not have. `package.ps1` puts it beside them.
 - A store serves one command at a time and belongs to one workspace. Give commands that run together their own `--db`.
 - `std.sys.Env` is refused in background tasks. `Fs`, `Process` and `Clock` are allowed.
 - Arguments come from `std.os.args()`, without the program's name.
