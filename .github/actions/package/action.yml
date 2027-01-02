@@ -3,6 +3,9 @@ description: Leaves a verified ZIP and its checksum in dist/
 runs:
   using: composite
   steps:
+    - name: Fetch a clean Windows in the background
+      shell: pwsh
+      run: Start-Process docker -ArgumentList 'pull -q mcr.microsoft.com/windows/server:ltsc2022' -WindowStyle Hidden
     - name: Install Blood
       shell: pwsh
       env:
@@ -36,10 +39,13 @@ runs:
       run: |
         ./build.ps1
         ./package.ps1
+    - name: Try the package on this desktop
+      shell: pwsh
+      run: powershell -NoProfile -ExecutionPolicy Bypass -File verify-package.ps1 -Zip (Get-Item dist/*.zip).FullName
     - name: Try the package in a clean Windows
       shell: pwsh
       run: |
         # A full Windows image without Visual C++, Blood, LLVM or Git.
         $zip = (Get-Item dist/*.zip).Name
-        docker run --rm -v "${PWD}:C:\work:ro" mcr.microsoft.com/windows/server:ltsc2022 powershell -NoProfile -ExecutionPolicy Bypass -File C:\work\verify-package.ps1 -Zip "C:\work\dist\$zip" -Clean
+        docker run --rm -v "${PWD}:C:\work:ro" mcr.microsoft.com/windows/server:ltsc2022 powershell -NoProfile -ExecutionPolicy Bypass -File C:\work\verify-package.ps1 -Zip "C:\work\dist\$zip" -Clean -NoDesktop
         if ($LASTEXITCODE -ne 0) { throw 'The package does not work in a clean Windows' }

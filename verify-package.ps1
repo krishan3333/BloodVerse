@@ -1,6 +1,7 @@
 # Tries a packed ZIP the way a user would: unpacks it and runs both programs with nothing else on PATH.
 # -Clean also insists that this PC has no Visual C++ runtime and no Blood, as in a fresh Windows.
-param([Parameter(Mandatory)][string]$Zip, [switch]$Clean, [switch]$SkipWindow)
+# -NoDesktop is for containers, which cannot show windows: the window program must start and keep running.
+param([Parameter(Mandatory)][string]$Zip, [switch]$Clean, [switch]$NoDesktop)
 $ErrorActionPreference = 'Stop'
 $Zip = (Resolve-Path $Zip).Path
 $sums = Join-Path (Split-Path $Zip) 'SHA256SUMS.txt'
@@ -36,7 +37,15 @@ try {
     if ($impact.direct -ne 1) { throw 'The impact of a file is wrong' }
     Write-Host 'ok   scan and impact'
 
-    if (-not $SkipWindow) {
+    if ($NoDesktop) {
+        $app = Start-Process (Join-Path $folder 'bloodverse.exe') -ArgumentList "`"$sample`"" -PassThru
+        $null = $app.Handle
+        if ($app.WaitForExit(8000)) { throw ('The window program ended with 0x{0:X8}' -f $app.ExitCode) }
+        $loaded = ($app.Modules | Where-Object ModuleName -eq 'vcruntime140.dll').FileName
+        Stop-Process -Id $app.Id
+        if ($loaded -notlike "$folder*") { throw "The runtime came from '$loaded', not from the package" }
+        Write-Host 'ok   the window program starts with the packed runtime and keeps running (no desktop here to show it on)'
+    } else {
         $app = Start-Process (Join-Path $folder 'bloodverse.exe') -ArgumentList "`"$sample`"" -PassThru
         $null = $app.Handle
         $until = (Get-Date).AddSeconds(30)
