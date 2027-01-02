@@ -119,3 +119,7 @@ Found a bug, or want to add something? Pull requests are welcome. [CONTRIBUTING.
 build, test and send a change.
 
 More to read: [How it is built](docs/architecture.md) · [Limits](docs/limitations.md) · [Toolchain](docs/toolchain.md)
+
+## License
+
+[MIT](LICENSE). You may use, change and share BloodVerse, as long as you keep the copyright notice.

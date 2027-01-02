@@ -59,3 +59,7 @@ Keep each pull request to one subject. Start commit messages with `feat:`, `fix:
 - Do not add network access, accounts or tracking.
 - Show only what was really found. An import that cannot be followed is reported, never guessed.
 - If the speed could change, compare `bin\bloodverse-bench.exe 10000` before and after. `build.ps1 -All` builds it.
+
+## License
+
+BloodVerse uses the [MIT license](LICENSE). By sending a change, you agree that it is shared under the same license.
