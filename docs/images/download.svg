@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="380" height="72" viewBox="0 0 380 72" role="img" aria-label="Download BloodVerse for Windows">
+  <defs>
+    <linearGradient id="red" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FF5261"/>
+      <stop offset="1" stop-color="#B91C2E"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="378" height="70" rx="14" fill="url(#red)" stroke="#FF8A94" stroke-opacity=".55"/>
+  <path d="M43 19v22M33 32l10 10 10-10M28 51h30" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="80" y="45" fill="#fff" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="25" font-weight="700">Download for Windows</text>
+</svg>
