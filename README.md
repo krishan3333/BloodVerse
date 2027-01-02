@@ -179,6 +179,7 @@ The magenta diamond on `broken.ts` is there on purpose.
 ```powershell
 bin\bloodverse-cli.exe scan FOLDER            # the graph as JSON
 bin\bloodverse-cli.exe impact FOLDER FILE     # what depends on FILE
+bin\bloodverse-cli.exe cycles FOLDER          # files that import each other in a circle
 ```
 
 ## Language support
@@ -186,11 +187,17 @@ bin\bloodverse-cli.exe impact FOLDER FILE     # what depends on FILE
 | Files | Size, lines, Git status | Outline | Imports and impact | Structural errors |
 | --- | :-: | :-: | :-: | :-: |
 | JavaScript, TypeScript, JSX, TSX | ✓ | ✓ | ✓ | ✓ |
-| Blood | ✓ | ✓ | | |
+| Python | ✓ | ✓ | ✓ | ✓ |
+| Rust | ✓ | ✓ | ✓ | ✓ |
+| Go | ✓ | ✓ | ✓ | ✓ |
+| Blood | ✓ | ✓ | ✓ | ✓ |
 | Everything else | ✓ | | | |
 
-Python, Go, Rust, Java, Kotlin, Swift, C, C++, C#, Ruby, PHP, Vue, Svelte, CSS, HTML, SQL and others are recognised by
-file name and have colours of their own. Want imports for one of them?
+A link is drawn only when the text proves it. Names that are missing, declared in several files, or only possible are
+listed apart in the inspector, and never count as an impact.
+
+Java, Kotlin, Swift, C, C++, C#, Ruby, PHP, Vue, Svelte, CSS, HTML, SQL and others are recognised by file name and have
+colours of their own. The inspector says "Size and language only" for them. Want imports for one of them?
 [Adding a language](docs/architecture.md#adding-a-language) takes five steps.
 
 A scan stops at 10,000 files. The city shows up to 1,000 buildings and 400 import cables, and folders past that become

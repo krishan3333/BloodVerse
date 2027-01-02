@@ -21,6 +21,9 @@ folder ──> scan ──> readers ──> linkers ──> graph ──> model 
 | `languages/javascript_lexer.blood`, `javascript.blood` | Read JavaScript and TypeScript: tokens, outline, imports |
 | `languages/blood.blood` | Reads Blood declarations, the names a file mentions, and both kinds of manifest. The compiler is never run on an opened folder |
 | `languages/blood_links.blood` | Finds the file that declares a Blood name, through packages, `deps` and workspaces |
+| `languages/python.blood`, `python_links.blood` | Read Python by its indentation, and find the file of a module |
+| `languages/rust.blood`, `rust_links.blood` | Read Rust items and paths, and follow them through the modules of a crate, `Cargo.toml` and workspaces |
+| `languages/go.blood`, `go_links.blood` | Read Go declarations and the names they use, and find the files that declare them, through `go.mod` and `go.work` |
 | `languages/javascript_links.blood` | Turns an import into a file: relative paths, `tsconfig` and `jsconfig` (`extends`, `references`, `baseUrl`, `paths`), and the `imports`, `exports` and entry fields of `package.json` |
 | `git.blood` | Runs `git status` safely and reads the answer |
 | `graph.blood`, `protocol.blood` | Build the graph and define its JSON form |

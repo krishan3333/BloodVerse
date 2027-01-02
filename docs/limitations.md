@@ -21,9 +21,29 @@
 - Code that the compiler makes, such as from `@derive`, is not seen, so names from it are listed as not found.
 - Names that are always there, such as `Vec`, are not linked to the standard library.
 
+**Python**
+- Changes to `sys.path`, and modules that an installation adds, are not known. Modules are looked for beside the outermost
+  package, then in each folder above it and in its `src`.
+
+**Rust**
+- `mod`, `use`, and paths that start with `crate`, `self` or `super` are followed. A path such as `shop::cart::total()`
+  without a `use` is not.
+- Code that macros make is not seen. A name that a macro may have made leads to the file of its module.
+- `#[cfg]` is not worked out, so files for every system are linked. A path to a module with a file for each system leads to
+  the first of them.
+
+**Go**
+- Build tags are not worked out. A name that is declared once for each system is listed as declared in several files.
+- Methods and fields of values are not followed, because that needs types.
+
+**Python, Rust and Go**
+- Only structural errors are reported, as in JavaScript.
+
 **Git and ignored files**
 - `.gitignore` files in parent folders, `.git/info/exclude` and the global ignore file are not read.
 - A file that is tracked and also ignored is left out.
+- Folders named `build`, `dist`, `out`, `target` or `vendor` are taken for output and left out. Imports from them are listed
+  as not found.
 - In a linked worktree, commits are noticed only after F5.
 
 **Size**
