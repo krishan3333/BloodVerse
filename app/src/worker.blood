@@ -36,7 +36,7 @@ fn start_watch(root: str) -> Option<watch.Watch> needs { std.sys.Fs } {
 /// Scans once and says what came of it. With `changed`, only what those paths can have changed.
 pub fn scan_once(mut session: bloodverse.Session, move root: str, changed: Option<Vec<str>> = .None) -> News needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     try {
-        let bloodverse.Update { graph, changes, git_reason, milliseconds } = (if changed is .Some(paths) { session.update(paths)? } else { session.refresh()? })
+        let bloodverse.Update { graph, changes, git_reason, milliseconds, .. } = (if changed is .Some(paths) { session.update(paths)? } else { session.refresh()? })
         match move graph {
             .None => .Unchanged { root }
             .Some(g) => .Scanned {

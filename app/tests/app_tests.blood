@@ -325,3 +325,23 @@ test "the building under the pointer lights up, and goes back" {
     update(mut s, .Hover { at: .None })
     assert brightness(s) == before
 }
+
+test "an edit that the system reports is read without a scan, and a new file is found by one" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("bv-watch")?
+        defer t.close()?
+        let root = t.path().clone()
+        std.sys.write_text(std.path.join(root, "a.ts"), "let a = 1")?
+        let session = bloodverse.open_session(root, bloodverse.Limits {}, bloodverse.environment())?
+        let .Some(w) = start_watch(root) else { assert false; return }
+        defer watch.Watch.close(move w)
+        let _ = session.refresh()?
+        for step in [("a.ts", "let a = 2", false), ("b.ts", "import './a'", true), ("b.ts", "import './a'\nlet b = 1", false)] {
+            std.sys.write_text(std.path.join(root, step.0), step.1)?
+            let events: Vec<watch.Event> = []
+            for _ in 0..50u64 { if events.is_empty() { let _ = w.next_batch(mut events, 100)? } }
+            let u = session.update([e.path.clone() for e in events])?
+            assert u.walked == step.2 && u.graph.is_some()
+        }
+    }
+}

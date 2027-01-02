@@ -21,8 +21,8 @@ pub struct Session {
     revision: u64,
 }
 
-/// A finished scan. `graph` is `.None` when nothing changed since the one before.
-pub struct Update { pub graph: Option<Graph>, pub changes: Changes, pub git_reason: str, pub milliseconds: u64 }
+/// A finished scan. `graph` is `.None` when nothing changed since the one before. `walked` is false when only edited files were read.
+pub struct Update { pub graph: Option<Graph>, pub changes: Changes, pub git_reason: str, pub milliseconds: u64, pub walked: bool }
 
 pub fn open_session(root: str, limits: Limits, env: Vec<(str, str)>) -> Session needs { std.sys.Fs } fails { std.sys.IoError } {
     let full = std.sys.Fs.resolve(root)?
@@ -80,14 +80,14 @@ pub fn Session.refresh(mut p: Session) -> Update
     let ScanResult { inventory, parsed, seen } = (move found)?
     p.known = move parsed
     p.seen = move seen
-    p.finish(move inventory, move git, started)?
+    p.finish(move inventory, move git, started, true)?
 }
 
 /// Forgets what was read, so that the next scan reads every file.
 pub fn Session.forget(mut p: Session) { p.seen = Map.new() }
 
 /// Links the files and makes the graph, unless it would be the same as before.
-fn Session.finish(mut p: Session, move inventory: Inventory, move git: GitReport, started: u64) -> Update
+fn Session.finish(mut p: Session, move inventory: Inventory, move git: GitReport, started: u64, walked: bool) -> Update
     needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { EngineError } {
     git.entries.sort_by({ (a: GitFact, b: GitFact) -> Ordering => std.text.cmp(a.path, b.path) })
     let now = summary(inventory, git)
@@ -96,7 +96,7 @@ fn Session.finish(mut p: Session, move inventory: Inventory, move git: GitReport
     if now == p.last {
         p.inventory = .Some(move inventory)
         p.report = move git
-        return Update { graph: .None, changes, git_reason: reason, milliseconds: elapsed_ms(started) }
+        return Update { graph: .None, changes, git_reason: reason, milliseconds: elapsed_ms(started), walked }
     }
     let facts = link_files(p.root, inventory, p.known)
     let first = p.revision == 0
@@ -113,7 +113,7 @@ fn Session.finish(mut p: Session, move inventory: Inventory, move git: GitReport
     p.report = move git
     Update {
         graph: .Some(move graph), changes: if first { Changes { added: [], changed: [], removed: [] } } else { move changes },
-        git_reason: reason, milliseconds: elapsed_ms(started),
+        git_reason: reason, milliseconds: elapsed_ms(started), walked,
     }
 }
 
@@ -199,7 +199,7 @@ pub fn Session.update(mut p: Session, paths: Vec<str>) -> Update
     for g in p.report.entries { if !asks || !edited.contains(g.path) { git.entries.push(g.clone()) } }
     if move answer is .Some(new) { if new.state == "ok" { for g in new.entries { git.entries.push(g.clone()) } } else { fine = false } }
     if !fine { return p.refresh()? }
-    p.finish(move inv, move git, started)?
+    p.finish(move inv, move git, started, false)?
 }
 
 fn elapsed_ms(started: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - started) / 1_000_000 }
