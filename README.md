@@ -11,7 +11,7 @@
 
 <a href="https://github.com/krishan3333/BloodVerse/releases/latest"><img src="docs/images/download.svg" alt="Download BloodVerse for Windows" width="300"></a>
 
-<sub>Portable ZIP, 2.7 MB. Nothing to install.</sub>
+<sub>Portable ZIP, 2.8 MB. Nothing to install.</sub>
 
 [Features](#features) · [Install](#install) · [Controls](#controls) · [Languages](#language-support) · [Safety](#safety) · [Contribute](#contribute)
 
@@ -147,7 +147,7 @@ The inspector shows files that need each other. Here are two from Flask.
 3. Start `bloodverse.exe` and choose **Open a folder**, or drop a folder on `bloodverse.exe`.
 
 There is nothing else to install: no Blood, no compiler, no runtime. Git is optional and adds the status of each file. The ZIP
-is 2.7 MB, and 5.4 MB when unpacked.
+is 2.8 MB, and 5.4 MB when unpacked.
 
 Windows may say "Windows protected your PC", because the programs are not signed. Compare the ZIP with `SHA256SUMS.txt` on the
 release page, then choose **More info** and **Run anyway**:
