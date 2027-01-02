@@ -1,0 +1,90 @@
+namespace bloodverse
+
+fn outline(p: Parsed) -> str { std.text.join(["${s.kind} ${s.name} ${s.startLine ?? 0}-${s.endLine ?? 0}" for s in p.symbols], "\n") }
+
+test "Python outlines follow indentation, through decorators, wrapped lines and text" {
+    let src = "import os\n@deco\ndef a(\n    x,\n):\n    def inner(): pass\n    return \"\"\"\ndef no(): pass\n\"\"\"\n\nclass B(Base):\n    size = 1\n    async def go(self):\n        pass\n    class C:\n        def deep(self): pass\nif os:\n    def b(): pass\nx = a \\\n  (1)\n"
+    let p = read_python("a.py", src)
+    std.test.assert_eq("outline", outline(p), "function a 3-9\nclass B 11-16\nmethod B.go 13-14\nclass B.C 15-16\nmethod B.C.deep 16-16\nfunction b 18-18")
+    assert p.diagnostics.is_empty()
+}
+
+test "Python imports lead to modules, packages and names in them" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let m = linked([
+            ("src/shop/__init__.py", "from .cart import Cart\nfrom . import tax, missing_name\n"), ("src/shop/cart.py", "import json, requests\nfrom ..outside import x\nfrom shop import tax as t\n"),
+            ("src/shop/tax.py", "import shop.cart as c; import shop.gone\n"), ("src/shop/json.py", ""),
+            ("tests/test_cart.py", "from shop.cart import (\n    Cart,  # the cart\n    Other,\n)\nimport helper\nfrom shop import *\nmod = __import__('shop.tax')\nimportlib.import_module(name)\n\"import shop.no\"\n"), ("tests/helper.py", ""),
+        ])?
+        std.test.assert_eq("init", links_of(m, "src/shop/__init__.py"), "import src/shop/cart.py 1\nimport src/shop/tax.py 2")
+        std.test.assert_eq("cart", links_of(m, "src/shop/cart.py"), "import src/shop/tax.py 3\nexternal json 1\nexternal requests 1\nunresolved ..outside.x 2")
+        std.test.assert_eq("tax", links_of(m, "src/shop/tax.py"), "import src/shop/cart.py 1\nunresolved shop.gone 1")
+        std.test.assert_eq("tests", links_of(m, "tests/test_cart.py"), "dynamic src/shop/tax.py 7\nimport src/shop/__init__.py 6\nimport src/shop/cart.py 2\nimport tests/helper.py 5\nnonliteral <expression> 8")
+        assert m.graph.nodes[m.find("src/shop/tax.py") ?? 0].package == Option.Some("shop")
+    }
+}
+
+test "Rust outlines name modules, types and methods, also inside macros" {
+    let src = "//! docs\n#[derive(Debug)]\npub struct Cart<'a> { a: &'a str }\nimpl<'a> Show for Cart<'a> {\n    fn show(&self) -> char { '{' }\n}\npub(crate) trait Show { fn show(&self); }\nmod inner {\n    pub const fn f() {}\n}\ncfg_net! {\n    pub enum Net { A }\n}\nmacro_rules! log { () => { fn no() {} } }\nconst N: u8 = 1;\n"
+    let p = read_rust("a.rs", src)
+    std.test.assert_eq("outline", outline(p), "struct Cart 3-3\nmethod Cart::show 5-5\ntrait Show 7-7\nmethod Show::show 7-7\nmodule inner 8-10\nfunction inner::f 9-9\nenum Net 12-12\nmacro log! 14-14\nconst N 15-15")
+    assert p.diagnostics.is_empty()
+}
+
+test "Rust paths lead through modules, crates of the workspace and re-exports" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let m = linked([
+            ("Cargo.toml", "[workspace]\nmembers = [\"app\", \"libs/*\"]\n[workspace.dependencies]\nmoney-lib = { path = \"libs/money\" }\n[patch.crates-io]\nold = { path = \"libs/old\" }\n"),
+            ("app/Cargo.toml", "[package]\nname = \"app\"\n[dependencies]\nmoney-lib.workspace = true\nold = \"1\"\nserde = { version = \"1\" }\ncash = { package = \"cash-lib\", path = \"../libs/cash\" }\n"),
+            ("app/src/main.rs", "mod cart;\nmod gone;\n#[path = \"odd name.rs\"]\nmod odd;\nuse cart::{Cart, line::{self, Line}};\nuse serde::Serialize;\nuse money_lib::{round, show};\nuse cash::Note;\nuse old::Thing;\nuse money_lib::missing;\nfn main() { crate::odd::go(); }\n"),
+            ("app/src/cart.rs", "pub mod line;\npub struct Cart;\nuse super::odd::go;\nuse crate::nothing;\n"), ("app/src/cart/line.rs", "pub struct Line;\nuse super::Cart;\n"), ("app/src/odd name.rs", "pub fn go() {}"),
+            ("app/tests/it.rs", "use money_lib::round;\n"),
+            ("libs/money/Cargo.toml", "[package]\nname = \"money-lib\"\n"), ("libs/money/src/lib.rs", "pub extern crate cash as show;\npub fn round() {}\n#[cfg(windows)]\n#[path = \"win.rs\"]\nmod sys;\n#[cfg(unix)]\n#[path = \"unix.rs\"]\nmod sys;\n"),
+            ("libs/money/src/win.rs", "use crate::round;"), ("libs/money/src/unix.rs", "use crate::round;"),
+            ("libs/cash/Cargo.toml", "[package]\nname = \"cash-lib\"\n[lib]\npath = \"cash.rs\"\n"), ("libs/cash/cash.rs", "pub struct Note;"),
+            ("libs/old/Cargo.toml", "[package]\nname = \"old\"\n"), ("libs/old/src/lib.rs", "pub struct Thing;"),
+        ])?
+        std.test.assert_eq("main", links_of(m, "app/src/main.rs"),
+            "import app/src/cart/line.rs 5\nimport libs/cash/cash.rs 8\nimport libs/money/src/lib.rs 7\nimport libs/old/src/lib.rs 9\nmod app/src/cart.rs 1\nmod app/src/odd name.rs 4\nunresolved gone 2\nexternal serde 6\nunresolved money_lib::missing 10")
+        std.test.assert_eq("cart", links_of(m, "app/src/cart.rs"), "import app/src/odd name.rs 3\nmod app/src/cart/line.rs 1\nunresolved crate::nothing 4")
+        std.test.assert_eq("line", links_of(m, "app/src/cart/line.rs"), "import app/src/cart.rs 2")
+        std.test.assert_eq("test", links_of(m, "app/tests/it.rs"), "import libs/money/src/lib.rs 1")
+        std.test.assert_eq("systems", links_of(m, "libs/money/src/lib.rs"), "mod libs/money/src/unix.rs 8\nmod libs/money/src/win.rs 5\nexternal cash 1")
+        assert links_of(m, "libs/money/src/unix.rs") == "import libs/money/src/lib.rs 1" && links_of(m, "libs/money/src/win.rs") == "import libs/money/src/lib.rs 1"
+        assert m.graph.nodes[m.find("libs/money/src/win.rs") ?? 0].package == Option.Some("money_lib")
+    }
+}
+
+test "Go outlines list grouped declarations and methods" {
+    let src = "package shop\n\nimport (\n\t\"fmt\"\n)\n\ntype (\n\tCart struct {\n\t\tLines []string\n\t}\n\tShower interface{ Show() string }\n)\n\nconst A, B = 1, 2\n\nfunc (c *Cart) Show() string {\n\treturn `func no() {`\n}\n\nfunc Map[K comparable, V any](m map[K]V) {}\nfunc (l List[T]) Len() int { return 0 }\n"
+    let p = read_go("a.go", src)
+    std.test.assert_eq("outline", outline(p), "struct Cart 8-10\ninterface Shower 11-11\nconst A 14-14\nconst B 14-14\nmethod Cart.Show 16-18\nfunction Map 20-20\nmethod List.Len 21-21")
+    assert p.diagnostics.is_empty()
+}
+
+test "Go names lead to the file that declares them, and local names hide them" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let m = linked([
+            ("go.mod", "module example.com/shop // the shop\n\nreplace (\n\texample.com/near v1.0.0 => ./near\n)\n"), ("near/go.mod", "module example.com/near\n"), ("near/near.go", "package near\nfunc Hi() {}\n"),
+            ("main.go", "package main\n\nimport (\n\t\"fmt\"\n\tcash \"example.com/shop/money\"\n\t\"example.com/near\"\n\t\"example.com/shop/gone\"\n)\n\nfunc main() {\n\tfmt.Println(cash.Round(1), near.Hi, cash.Missing)\n\tstart()\n\tother := other()\n\t_ = other\n}\n"),
+            ("other.go", "package main\nfunc other() int { return 0 }\ntype log struct{}\n"), ("start_windows.go", "package main\nfunc start() {}\n"), ("start_linux.go", "package main\nfunc start() {}\n"),
+            ("money/round.go", "package money\nfunc Round(n int) int { return n }\n"), ("money/other.go", "package money\nvar Other = Row{Round: 1}\ntype Row struct { Round int; Note }\n"), ("money/note.go", "package money\ntype Note string\n"),
+            ("money/round_test.go", "package money_test\nimport \"example.com/shop/money\"\nfunc TestRound() { money.Round(helper) }\n"), ("money/help_test.go", "package money_test\nvar helper = 1\n"),
+            ("hidden.go", "package main\nfunc a(other int, log func()) { other++; log() }\nfunc b() { type log int; var x log; for other := range x { _ = other } }\n"),
+            ("typed.go", "package main\nimport \"example.com/near\"\nfunc c(near near.T) {}\n"), ("test/a.go", "package test\nfunc A() {}\n"), ("uses.go", "package main\nimport \"example.com/shop/test\"\nvar _ = test.A\n"),
+        ])?
+        std.test.assert_eq("main", links_of(m, "main.go"), "import money/round.go 11\nimport near/near.go 11\nuse other.go 13\nexternal fmt 4\nunresolved example.com/shop/gone 7\nunresolved cash.Missing 11\nambiguous start 12")
+        std.test.assert_eq("fields", links_of(m, "money/other.go"), "use money/note.go 3")
+        std.test.assert_eq("tests", links_of(m, "money/round_test.go"), "import money/round.go 3\nuse money/help_test.go 3")
+        std.test.assert_eq("hidden", links_of(m, "hidden.go"), "")
+        std.test.assert_eq("typed", links_of(m, "typed.go"), "unresolved near.T 3")
+        std.test.assert_eq("folder called test", links_of(m, "uses.go"), "import test/a.go 3")
+        assert m.graph.nodes[m.find("money/note.go") ?? 0].package == Option.Some("example.com/shop/money")
+    }
+}
+
+test "broken files name the line in every language" {
+    for c in [("a.py", "python", "x = (1,\n"), ("a.rs", "rust", "fn a() {\n"), ("a.go", "go", "package a\nfunc a() {\n")] {
+        assert !read_code(c.0, c.1, c.2).diagnostics.is_empty()
+    }
+}

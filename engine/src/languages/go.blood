@@ -1,0 +1,190 @@
+namespace bloodverse
+
+// Reads Go: the package, its imports, top-level declarations, and the names that lead to other files.
+// Files of one Go package share their names without an import, so plain names matter as much as `pkg.Name`.
+
+/// Names that a declaration gives inside itself: the token from which each one hides a name of the package, and the
+/// tokens that introduce them, which are not mentions.
+priv struct GoBound { from: Map<str, u64>, at: Set<u64> }
+
+fn bind_go(s: [u8], toks: [Tok], at: u64, from: u64, mut b: GoBound) {
+    let name = text_of(s, toks[at])
+    let _ = b.at.insert(at)
+    let first = b.from.lookup(name) ?? from
+    b.from.insert(name, std.num.min(first, from))
+}
+
+/// The token after the statement that token `i` is in.
+fn go_statement_end(toks: [Tok], i: u64, end: u64) -> u64 {
+    let at = after(toks, i)
+    while at < end && !starts_line(toks, at) && !is_open(toks[at], '{') && !is_punct(toks[at], ';') && toks[at].kind != .Close { at = after(toks, at) }
+    at
+}
+
+/// Binds the names of `(a, b int, c *T)` or `[K, V any]` at token `open`, for everything from token `from` on. A list of types alone has no names.
+fn bind_go_parameters(s: [u8], toks: [Tok], open: u64, from: u64, mut bound: GoBound) {
+    let close = std.num.min(toks[open].mate, toks.len())
+    if close <= open { return }
+    let firsts: Vec<u64> = []
+    let named = false
+    let at = open + 1
+    while at < close {
+        if toks[at].kind == .Name {
+            firsts.push(at)
+            let n = tok_at(toks, at + 1)
+            if at + 1 < close && !is_punct(n, ',') && !is_punct(n, '.') && !(n.kind == .Open && n.mark == '[' && tok_at(toks, n.mate + 1).kind != .Name && !is_punct(tok_at(toks, n.mate + 1), '*')) && !is_any_word(s, toks[at], ["func", "map", "chan", "struct", "interface"]) { named = true }
+        }
+        while at < close && !is_punct(toks[at], ',') { at = after(toks, at) }
+        at += 1
+    }
+    if named { for f in firsts { bind_go(s, toks, f, from, mut bound) } }
+}
+
+/// Binds the names of `a, b` that end before token `i`.
+fn bind_go_left(s: [u8], toks: [Tok], i: u64, from: u64, mut bound: GoBound) {
+    let at = i
+    while at > 0 && toks[at - 1].kind == .Name {
+        bind_go(s, toks, at - 1, from, mut bound)
+        if at < 2 || !is_punct(toks[at - 2], ',') { return }
+        at -= 2
+    }
+}
+
+/// The names that a declaration group or a single declaration at token `i` starts its lines with.
+fn go_declared(s: [u8], toks: [Tok], i: u64, end: u64, group: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = i
+    while at < end {
+        if toks[at].kind == .Name && (at == i || starts_line(toks, at) || is_punct(toks[at - 1], ';')) {
+            out.push(at)
+            while is_punct(tok_at(toks, at + 1), ',') && tok_at(toks, at + 2).kind == .Name && at + 2 < end { at += 2; out.push(at) }
+        }
+        if !group { return out }
+        at = after(toks, at)
+    }
+    out
+}
+
+/// Everything that is given a name inside one top-level declaration.
+fn go_bindings(s: [u8], toks: [Tok], from: u64, end: u64) -> GoBound {
+    let bound = GoBound { from: Map.new(), at: Set.new() }
+    for i in from..end {
+        let t = toks[i]
+        if t.kind == .Punct && same(s, t, ":=") { bind_go_left(s, toks, i, go_statement_end(toks, i, end), mut bound) }
+        else if is_word(s, t, "func") {
+            // A receiver, a name, type parameters, parameters and results, as far as they are there.
+            let lists: Vec<u64> = []
+            let at = i + 1
+            while at < end && (toks[at].kind == .Name || toks[at].kind == .Open) && !is_open(toks[at], '{') { if toks[at].kind == .Open { lists.push(at) }; at = after(toks, at) }
+            // Type parameters count at once. The others count in the body, so `log log.Logger` names a package.
+            for open in lists { bind_go_parameters(s, toks, open, if toks[open].mark == '[' { open } else { at }, mut bound) }
+        } else if i > from && is_any_word(s, t, ["var", "const", "type"]) {
+            let group = is_open(tok_at(toks, i + 1), '(')
+            let stop = if group { std.num.min(toks[i + 1].mate, end) } else { end }
+            for d in go_declared(s, toks, if group { i + 2 } else { i + 1 }, stop, group) { bind_go(s, toks, d, go_statement_end(toks, d, end), mut bound) }
+        } else if i == from && is_word(s, t, "type") && is_open(tok_at(toks, i + 2), '[') { bind_go_parameters(s, toks, i + 2, i, mut bound) }
+    }
+    bound
+}
+
+const GO_WORDS: [str; 25] = [
+    "break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough", "for", "func", "go", "goto", "if", "import", "interface", "map", "package",
+    "range", "return", "select", "struct", "switch", "type", "var",
+]
+
+/// Collects the names that one top-level declaration mentions and does not bind itself.
+fn go_uses(s: [u8], toks: [Tok], from: u64, end: u64, mut seen: Set<str>, mut p: Parsed) {
+    let bound = go_bindings(s, toks, from, end)
+    let case_end: u64 = 0
+    let inside: Vec<(u64, u8)> = []
+    for i in from..end {
+        let t = toks[i]
+        while !inside.is_empty() && i >= inside[inside.len() - 1].0 { inside.truncate(inside.len() - 1) }
+        let held = if inside.is_empty() { 0u8 } else { inside[inside.len() - 1].1 }
+        if t.kind == .Open && t.mate > i {
+            let kind = t.mark
+            if t.mark == '{' && i > 0 { if is_word(s, toks[i - 1], "struct") { kind = 's' } else if is_word(s, toks[i - 1], "interface") { kind = 'i' } }
+            inside.push((t.mate, kind))
+            continue
+        }
+        if t.kind != .Name || bound.at.contains(i) { continue }
+        if is_word(s, t, "case") { case_end = i + 1; while case_end < end && !is_punct(toks[case_end], ':') { case_end = after(toks, case_end) }; continue }
+        let n = tok_at(toks, i + 1)
+        if i > 0 && (is_punct(toks[i - 1], '.') || is_any_word(s, toks[i - 1], ["goto", "break", "continue"]) && toks[i - 1].line == t.line) { continue }
+        // The key of a literal, or a label.
+        if is_punct(n, ':') && held == '{' && i + 1 != case_end { continue }
+        if held == 's' {
+            let listed = is_punct(n, ',') || (i > 0 && is_punct(toks[i - 1], ',') && n.line == t.line)
+            let alone = n.line != t.line || n.kind == .Close || n.kind == .Text || is_punct(n, '.') || is_punct(n, ';')
+            if listed || ((starts_line(toks, i) || is_open(toks[i - 1], '{') || is_punct(toks[i - 1], ';')) && !alone) { continue }
+        }
+        if held == 'i' && is_open(n, '(') { continue }
+        let word = text_of(s, t)
+        if is_one_of(word, GO_WORDS) || word == "_" { continue }
+        if bound.from.lookup(word) is .Some(at) { if i >= at { continue } }
+        let name = if is_punct(n, '.') && tok_at(toks, i + 2).kind == .Name { "$word.${text_of(s, toks[i + 2])}" } else { word }
+        if seen.insert(name.clone()) { p.uses.push(Use { name, line: t.line.to_u32(), space: 0 }) }
+    }
+}
+
+/// The type of a receiver such as `(s *Stack[T])`.
+fn go_receiver(s: [u8], toks: [Tok], open: u64) -> str {
+    let owner = ""
+    let at = open + 1
+    while at < std.num.min(toks[open].mate, toks.len()) { if toks[at].kind == .Name { owner = text_of(s, toks[at]) }; at = after(toks, at) }
+    owner
+}
+
+fn read_go_imports(s: [u8], toks: [Tok], i: u64, end: u64, mut p: Parsed) {
+    for at in i..end {
+        if toks[at].kind != .Text { continue }
+        let alias = if at > i && toks[at - 1].line == toks[at].line { if toks[at - 1].kind == .Name && !is_word(s, toks[at - 1], "import") { text_of(s, toks[at - 1]) } else if is_punct(toks[at - 1], '.') { "." } else { "" } } else { "" }
+        p.imports.push(RawImport { specifier: value_of(s, toks[at]), line: toks[at].line, form: "import", scope: alias })
+    }
+}
+
+pub fn read_go(path: str, s: [u8]) -> Parsed {
+    let Lexed { toks, problems } = lex_source(s, .Go)
+    let p = Parsed { symbols: [], imports: [], diagnostics: diagnostics_of(path, problems) }
+    let seen: Set<str> = Set.new()
+    let i: u64 = 0
+    while i < toks.len() {
+        let t = toks[i]
+        if !starts_line(toks, i) && !(i > 0 && is_punct(toks[i - 1], ';')) || t.kind != .Name { i = after(toks, i); continue }
+        // A declaration lasts until the next line that starts with one of the words for it.
+        let end = std.num.min(after(toks, i), toks.len())
+        while end < toks.len() && !(starts_line(toks, end) && is_any_word(s, toks[end], ["func", "type", "var", "const", "import", "package"])) { end = std.num.min(after(toks, end), toks.len()) }
+        let n = tok_at(toks, i + 1)
+        let (first, last) = (t.line, last_line(toks, end - 1))
+        if is_word(s, t, "package") && n.kind == .Name { p.spaces.push(text_of(s, n)) }
+        else if is_word(s, t, "import") { read_go_imports(s, toks, i + 1, end, mut p) }
+        else if is_word(s, t, "func") {
+            let has_owner = is_open(n, '(')
+            let at = if has_owner { after(toks, i + 1) } else { i + 1 }
+            if tok_at(toks, at).kind == .Name {
+                let name = text_of(s, toks[at])
+                let full = if has_owner { "${go_receiver(s, toks, i + 1)}.$name" } else { name.clone() }
+                p.symbols.push(SymbolFact { name: full, kind: if has_owner { "method" } else { "function" }, startLine: .Some(first), endLine: .Some(last) })
+                // `init` and `_` can be declared many times and never named.
+                if !has_owner && name != "init" && name != "_" { p.names.push(name.clone()); let _ = seen.insert(name) }
+            }
+            go_uses(s, toks, i, end, mut seen, mut p)
+        } else if is_any_word(s, t, ["type", "var", "const"]) {
+            let group = is_open(n, '(')
+            let stop = if group { std.num.min(n.mate, end) } else { end }
+            for d in go_declared(s, toks, if group { i + 2 } else { i + 1 }, stop, group) {
+                let name = text_of(s, toks[d])
+                if name == "_" { continue }
+                let kind = if !is_word(s, t, "type") { text_of(s, t) } else if is_word(s, tok_at(toks, d + 1), "struct") { "struct" } else if is_word(s, tok_at(toks, d + 1), "interface") { "interface" } else { "type" }
+                let close = if group { go_statement_end(toks, d, stop) } else { end }
+                while close < stop && !starts_line(toks, close) { close = after(toks, close) }
+                p.symbols.push(SymbolFact { name: name.clone(), kind, startLine: .Some(if group { toks[d].line } else { first }), endLine: .Some(last_line(toks, std.num.max(close, d + 1) - 1)) })
+                p.names.push(name.clone())
+                let _ = seen.insert(name)
+            }
+            go_uses(s, toks, i, end, mut seen, mut p)
+        }
+        i = std.num.max(end, i + 1)
+    }
+    p
+}

@@ -1,0 +1,120 @@
+namespace bloodverse
+
+// Reads Python: classes, functions, methods and every form of import. Blocks are told by their indentation.
+
+/// Whether a new statement may start at token `i` because its line does.
+fn starts_python_line(s: [u8], toks: [Tok], i: u64) -> bool {
+    if i == 0 { return true }
+    if toks[i].line <= toks[i - 1].end_line { return false }
+    // A backslash at the end of the line carries the statement on.
+    let at = toks[i - 1].end
+    while at < s.len() && (s[at] == ' ' || s[at] == '\t') { at += 1 }
+    byte_at(s, at) != '\\'
+}
+
+/// How far a token is from the start of its line. A tab reaches the next multiple of eight.
+fn indent_of(s: [u8], t: Tok) -> u64 {
+    let start = t.start
+    while start > 0 && s[start - 1] != '\n' { start -= 1 }
+    let width: u64 = 0
+    for i in start..t.start { width = if s[i] == '\t' { width / 8 * 8 + 8 } else { width + 1 } }
+    width
+}
+
+priv struct PythonBlock { indent: u64, name: str, is_class: bool, symbol: Option<u64> }
+
+fn close_blocks(mut open: Vec<PythonBlock>, mut p: Parsed, indent: u64, line: u64) {
+    while !open.is_empty() && open[open.len() - 1].indent >= indent {
+        if open[open.len() - 1].symbol is .Some(at) { p.symbols[at].endLine = .Some(std.num.max(line, p.symbols[at].startLine ?? 1)) }
+        open.truncate(open.len() - 1)
+    }
+}
+
+/// The module path from token `i` on, with its leading dots, and the token after it.
+fn python_module(s: [u8], toks: [Tok], i: u64) -> (str, u64) {
+    let out = ""
+    let at = i
+    while at < toks.len() && toks[at].kind == .Punct && toks[at].mark == '.' { out.push(text_of(s, toks[at])); at += 1 }
+    if at < toks.len() && toks[at].kind == .Name && !is_word(s, toks[at], "import") {
+        let (name, next) = read_path(s, toks, at, ".")
+        out.push(name)
+        at = next
+    }
+    (out, at)
+}
+
+/// Reads `import a.b as c, d` or `from .a import (b, c as d)` at token `i` and returns the token after it.
+fn read_python_import(s: [u8], toks: [Tok], i: u64, mut p: Parsed) -> u64 {
+    let line = toks[i].line
+    let at = i + 1
+    if is_word(s, toks[i], "import") {
+        while at < toks.len() && toks[at].kind == .Name {
+            let (name, next) = read_path(s, toks, at, ".")
+            p.imports.push(RawImport { specifier: name, line, form: "import" })
+            at = if is_word(s, tok_at(toks, next), "as") { next + 2 } else { next }
+            if !is_punct(tok_at(toks, at), ',') { break }
+            at += 1
+        }
+        return at
+    }
+    let (module, next) = python_module(s, toks, at)
+    if module.is_empty() || !is_word(s, tok_at(toks, next), "import") { return i + 1 }
+    at = next + 1
+    let wrapped = is_open(tok_at(toks, at), '(')
+    if wrapped { at += 1 }
+    while at < toks.len() {
+        if is_punct(toks[at], '*') { p.imports.push(RawImport { specifier: module.clone(), line, form: "import", scope: "*" }); at += 1; break }
+        if toks[at].kind != .Name { break }
+        p.imports.push(RawImport { specifier: module.clone(), line: toks[at].line, form: "import", scope: text_of(s, toks[at]) })
+        at += if is_word(s, tok_at(toks, at + 1), "as") { 3 } else { 1 }
+        if !is_punct(tok_at(toks, at), ',') { break }
+        at += 1
+    }
+    at
+}
+
+pub fn read_python(path: str, s: [u8]) -> Parsed {
+    let Lexed { toks, problems } = lex_source(s, .Python)
+    let p = Parsed { symbols: [], imports: [], diagnostics: diagnostics_of(path, problems) }
+    let open: Vec<PythonBlock> = []
+    let i: u64 = 0
+    let last_line: u64 = 0
+    let wrapped: u64 = 0
+    while i < toks.len() {
+        let t = toks[i]
+        // Lines inside brackets carry a statement on.
+        let fresh = i >= wrapped && t.kind != .Close && starts_python_line(s, toks, i)
+        if t.kind == .Open && t.mate > i { wrapped = std.num.max(wrapped, t.mate + 1) }
+        if fresh { close_blocks(mut open, mut p, indent_of(s, t), last_line) }
+        last_line = std.num.max(last_line, t.end_line)
+        let statement = fresh || is_punct(toks[i - 1], ';') || is_punct(toks[i - 1], ':')
+        if statement && is_any_word(s, t, ["import", "from"]) { i = std.num.max(read_python_import(s, toks, i, mut p), i + 1); last_line = std.num.max(last_line, tok_at(toks, i - 1).end_line); continue }
+        if is_any_word(s, t, ["import_module", "__import__"]) && is_open(tok_at(toks, i + 1), '(') && !(i > 0 && is_word(s, toks[i - 1], "def")) {
+            let arg = tok_at(toks, i + 2)
+            let plain = arg.kind == .Text && (arg.mark == '"' || arg.mark == '\'') && s[arg.start] == arg.mark && tok_at(toks, i + 3).kind != .Text
+            p.imports.push(RawImport { specifier: if plain { value_of(s, arg) } else { "<expression>" }, line: t.line, form: "dynamic", literal: plain })
+        }
+        let at = if fresh && is_word(s, t, "async") { i + 1 } else { i }
+        let n = tok_at(toks, at + 1)
+        if fresh && is_any_word(s, toks[at], ["def", "class"]) && n.kind == .Name {
+            let is_class = is_word(s, toks[at], "class")
+            let hidden = false
+            let scope = ""
+            for b in open { if b.is_class { scope.push("${b.name}.") } else { hidden = true } }
+            let name = text_of(s, n)
+            let symbol: Option<u64> = .None
+            // A function inside a function cannot be reached from outside.
+            if !hidden {
+                let first = t.line
+                symbol = .Some(p.symbols.len())
+                p.symbols.push(SymbolFact { name: "$scope$name", kind: if is_class { "class" } else if scope.is_empty() { "function" } else { "method" }, startLine: .Some(first), endLine: .Some(first) })
+            }
+            open.push(PythonBlock { indent: indent_of(s, t), name, is_class, symbol })
+            i = at + 2
+            continue
+        }
+        i += 1
+    }
+    close_blocks(mut open, mut p, 0, last_line)
+    p
+}

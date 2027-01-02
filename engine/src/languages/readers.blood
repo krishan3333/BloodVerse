@@ -27,12 +27,15 @@ fn diagnostics_of(path: str, problems: Vec<Problem>) -> Vec<Diagnostic> {
         for i in 0..std.num.min(problems.len(), MAX_DIAGNOSTICS)]
 }
 
-pub fn is_analysed(language: str) -> bool { is_one_of(language, ["javascript", "typescript", "blood"]) }
+pub fn is_analysed(language: str) -> bool { is_one_of(language, ["javascript", "typescript", "blood", "python", "rust", "go"]) }
 
 /// What is not read, for a language with a reader.
 fn limits_of(language: str) -> str {
     match language {
         "blood" => "Found through qualified names, and through plain names in the same namespace. Methods called on a value are not followed."
+        "python" => "Modules are looked for beside the package, in the folders above it, and in their src folders."
+        "go" => "Names of one package are matched across its files. Methods called on values are not followed."
+        "rust" => "Follows mod, use, and paths from crate, self and super. Code that macros make is not seen."
         _ => ""
     }
 }
@@ -40,22 +43,28 @@ fn limits_of(language: str) -> str {
 pub fn read_code(path: str, language: str, data: [u8]) -> Parsed {
     match language {
         "blood" => read_blood(path, data)
+        "python" => read_python(path, data)
+        "rust" => read_rust(path, data)
+        "go" => read_go(path, data)
         _ => parse_module(path, data)
     }
 }
 
 /// Everything that is needed to match names and imports to files.
-pub struct Linker { javascript: Resolver, blood: BloodLinks }
+pub struct Linker { javascript: Resolver, blood: BloodLinks, python: PythonLinks, rust: RustLinks, go: GoLinks }
 
 /// `root` is the folder on disk that `inv` describes, and `known` holds what its files say.
 pub fn load_linker(root: str, inv: Inventory, known: Map<str, Cached>) -> Linker needs { std.sys.Fs } {
-    Linker { javascript: load_resolver(root, inv), blood: load_blood(inv, known) }
+    Linker { javascript: load_resolver(root, inv), blood: load_blood(inv, known), python: load_python(inv), rust: load_rust(root, inv, known), go: load_go(root, inv, known) }
 }
 
 /// The facts of one file, with what it mentions matched to other files.
 pub fn Linker.link(l: Linker, path: str, language: str, p: Parsed) -> FileFacts {
     let (imports, package) = match language {
         "blood" => l.blood.link(path, p)
+        "python" => l.python.link(path, p)
+        "rust" => l.rust.link(path, p)
+        "go" => l.go.link(path, p)
         _ => (link_modules(l.javascript, path, p), "")
     }
     let why = limits_of(language)

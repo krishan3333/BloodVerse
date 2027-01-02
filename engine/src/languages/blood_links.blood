@@ -125,12 +125,12 @@ fn outside_part(name: str) -> str {
 
 priv struct Links { me: str, facts: Vec<ImportFact>, seen: Set<str> }
 
-fn push_link(mut out: Links, name: str, line: u64, outcome: str, target: str) {
+fn push_link(mut out: Links, name: str, line: u64, form: str, outcome: str, target: str) {
     if target == out.me { return }
     // One line for each file, package or missing name is enough, and the first one is kept.
     if !out.seen.insert("$outcome ${if target.is_empty() { name } else { target }}") { return }
     if outcome == "possible" && out.seen.contains("resolved $target") { return }
-    out.facts.push(ImportFact { specifier: name.clone(), line, form: "use", outcome: outcome.clone(), target: if target.is_empty() { .None } else { .Some(target.clone()) } })
+    out.facts.push(ImportFact { specifier: name.clone(), line, form: form.clone(), outcome: outcome.clone(), target: if target.is_empty() { .None } else { .Some(target.clone()) } })
 }
 
 fn link_name(l: BloodLinks, p: BloodPackage, mine: Set<str>, space: str, u: Use, mut out: Links) {
@@ -146,15 +146,15 @@ fn link_name(l: BloodLinks, p: BloodPackage, mine: Set<str>, space: str, u: Use,
     if hit is .Some(h) {
         let found = full[0..h.1].clone()
         let several = if h.2 < l.packages.len() { l.packages[h.2].shared.contains(found) } else { p.shared.contains(found) }
-        if !several { push_link(mut out, u.name, line, "resolved", l.files[h.0]) } else if !mine.contains(found) { push_link(mut out, found, line, "ambiguous", "") }
+        if !several { push_link(mut out, u.name, line, "use", "resolved", l.files[h.0]) } else if !mine.contains(found) { push_link(mut out, found, line, "use", "ambiguous", "") }
         return
     }
     if !u.name.contains(".") { return }
-    for name in p.outside { if u.name.starts_with("$name.") { push_link(mut out, outside_part(u.name), line, "external", ""); return } }
+    for name in p.outside { if u.name.starts_with("$name.") { push_link(mut out, outside_part(u.name), line, "use", "external", ""); return } }
     let space_part = outside_part(u.name)
     let known = p.spaces.contains(space_part)
     for d in p.deps { if l.packages[d].spaces.contains(space_part) { known = true } }
-    if known { push_link(mut out, u.name, line, "unresolved", "") }
+    if known { push_link(mut out, u.name, line, "use", "unresolved", "") }
 }
 
 /// Names of methods that the standard library gives its own types. A call to one of them says nothing about other types.
@@ -172,7 +172,7 @@ fn link_method(l: BloodLinks, p: BloodPackage, u: Use, mut out: Links) {
     if name.starts_with("to_") || is_one_of(name, COMMON_METHODS) { return }
     let found = p.methods.lookup(name)
     for d in p.deps { if l.packages[d].methods.lookup(name) is .Some(at) { found = .Some(if found.is_some() { SEVERAL } else { at }) } }
-    if found is .Some(at) { if at != SEVERAL { push_link(mut out, u.name, u.line.to_u64(), "possible", l.files[at]) } }
+    if found is .Some(at) { if at != SEVERAL { push_link(mut out, u.name, u.line.to_u64(), "use", "possible", l.files[at]) } }
 }
 
 /// What a file mentions, and the name of its package.

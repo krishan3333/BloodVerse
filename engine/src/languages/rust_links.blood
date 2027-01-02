@@ -1,0 +1,252 @@
+namespace bloodverse
+
+// Finds the file of a Rust path. Each crate has a tree of modules that starts at its root file and grows by `mod`.
+// `Cargo.toml` names the crates, and which others of the folder each one depends on.
+
+priv struct Manifest { folder: str, name: str, lib: str, bins: Vec<str>, deps: Vec<(str, str)>, shared: Vec<(str, str)>, patched: Vec<(str, str)>, is_workspace: bool }
+
+pub struct RustLinks {
+    files: Set<str>,
+    /// `ROOT\0MODULE` leads to the file that holds the module, and each file to its root and module.
+    modules: Map<str, str>,
+    homes: Map<str, (str, str)>,
+    /// For each root file: its crate, and the crates it can name with their root files.
+    crates: Map<str, str>,
+    reach: Map<str, Map<str, str>>,
+    /// What each file declares, with its own module left out.
+    names: Map<str, Set<str>>,
+    /// `ROOT\0NAME` of each exported macro leads to its file.
+    macros: Map<str, str>,
+}
+
+/// Stands for a dependency with a version and no path. `[patch]` can still lead it to a folder.
+const PUBLISHED: str = "?"
+
+fn crate_name(text: str) -> str { text.replace("-", "_") }
+
+fn unquoted(text: str) -> str {
+    let t = text.trim()
+    if t.len() >= 2 && (t.starts_with("\"") || t.starts_with("'")) { let close = t.find_from(t[0..1], 1) ?? t.len(); t[1..close].clone() } else { t.clone() }
+}
+
+/// The value of `key` in an inline table such as `{ path = "../a", optional = true }`.
+fn inline_value(table: str, key: str) -> str {
+    for part in table.trim().replace("{", ",").replace("}", ",").split(",") {
+        let eq = part.find("=") ?? continue
+        if part[0..eq].trim() == key { return unquoted(part[eq + 1..part.len()]) }
+    }
+    ""
+}
+
+/// Reads the few parts of a `Cargo.toml` that matter here. Anything else in it is stepped over.
+fn read_cargo(folder: str, text: str) -> Manifest {
+    let m = Manifest { folder: folder.clone(), name: "", lib: "", bins: [], deps: [], shared: [], patched: [], is_workspace: false }
+    let section = ""
+    for raw in text.lines() {
+        let line = raw.trim().clone()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if line.starts_with("[") {
+            section = line.replace("[", "").replace("]", "").replace("\"", "").trim().clone()
+            if section == "workspace" || section.starts_with("workspace.") { m.is_workspace = true }
+            continue
+        }
+        let eq = line.find("=") ?? continue
+        let key = unquoted(line[0..eq])
+        let value = line[eq + 1..line.len()].clone()
+        if section == "package" && key == "name" { m.name = unquoted(value) }
+        else if section == "lib" && key == "path" { m.lib = unquoted(value) }
+        else if section == "lib" && key == "name" { m.name = unquoted(value) }
+        else if is_one_of(section, ["bin", "test", "bench", "example"]) && key == "path" { m.bins.push(unquoted(value)) }
+        else if section == "workspace.dependencies" { let at = inline_value(value, "path"); if !at.is_empty() { m.shared.push((crate_name(key), at)) } }
+        else if section.ends_with("dependencies") {
+            let plain = key.replace(".workspace", "")
+            if plain != key || inline_value(value, "workspace") == "true" { m.deps.push((crate_name(plain), "")) } else { let at = inline_value(value, "path"); m.deps.push((crate_name(key), if at.is_empty() { PUBLISHED } else { at })) }
+        } else if section.starts_with("patch.") {
+            let at = inline_value(value, "path")
+            if !at.is_empty() { m.patched.push((crate_name(key), at)) }
+        } else if section.contains("dependencies.") {
+            let name = section[(std.text.rfind(section, ".") ?? 0) + 1..section.len()].clone()
+            if section.starts_with("workspace.dependencies.") { if key == "path" { m.shared.push((crate_name(name), unquoted(value))) } }
+            else if key == "path" { m.deps.push((crate_name(name), unquoted(value))) } else if key == "workspace" { m.deps.push((crate_name(name), "")) }
+        }
+    }
+    m
+}
+
+fn module_key(root: str, module: str) -> str { "$root\0$module" }
+fn joined_module(a: str, b: str) -> str { if a.is_empty() { b.clone() } else if b.is_empty() { a.clone() } else { "$a::$b" } }
+
+/// The file that `mod name;` in `file` stands for.
+fn module_file(files: Set<str>, file: str, is_root: bool, scope: str, name: str, custom: str) -> Option<str> {
+    let folder = parent_of(file)
+    let own = name_of(file)
+    let base = if is_root || own == "mod.rs" { folder.clone() } else { child_path(folder, own.replace(".rs", "")) }
+    if !custom.is_empty() {
+        // Inside a module of the file, the path starts in the folder of that module.
+        let start = if scope.is_empty() { folder } else { child_path(base, scope.replace("::", "/")) }
+        let .Some(at) = join_inside(start, custom) else { return .None }
+        return if files.contains(at) { .Some(at.clone()) } else { .None }
+    }
+    if !scope.is_empty() { base = child_path(base, scope.replace("::", "/")) }
+    for at in [child_path(base, "$name.rs"), child_path(base, "$name/mod.rs")] { if files.contains(at) { return .Some(at.clone()) } }
+    .None
+}
+
+/// Adds the modules of one crate, from its root file on.
+fn grow_crate(mut l: RustLinks, known: Map<str, Cached>, root: str, name: str) {
+    if l.crates.contains(root) || !l.files.contains(root) { return }
+    l.crates.insert(root.clone(), name.clone())
+    let todo: Vec<(str, str)> = [(root.clone(), "")]
+    while !todo.is_empty() {
+        let (file, module) = todo.pop() ?? ("", "")
+        // One module can have a file for each system. Paths lead to the first, and the others still know where they are.
+        if l.modules.contains(module_key(root, module)) { if l.homes.contains(file) { continue } } else { l.modules.insert(module_key(root, module), file.clone()) }
+        if !l.homes.contains(file) { l.homes.insert(file.clone(), (root.clone(), module.clone())) }
+        let .Some(k) = known.get_view(file) else { continue }
+        for inner in k.parsed.spaces { let key = module_key(root, joined_module(module, inner.clone())); if !l.modules.contains(key) { l.modules.insert(key, file.clone()) } }
+        for i in k.parsed.imports {
+            if i.form != "mod" { continue }
+            let cut = i.scope.find("\0") ?? 0
+            let scope = i.scope[0..cut].clone()
+            if module_file(l.files, file, file == root, scope, i.specifier, i.scope[cut + 1..i.scope.len()]) is .Some(at) { todo.push((at.clone(), joined_module(module, joined_module(scope, i.specifier)))) }
+        }
+    }
+}
+
+pub fn load_rust(root: str, inv: Inventory, known: Map<str, Cached>) -> RustLinks needs { std.sys.Fs } {
+    let l = RustLinks { files: Set.new(), modules: Map.new(), homes: Map.new(), crates: Map.new(), reach: Map.new(), names: Map.new(), macros: Map.new() }
+    for f in inv.files { if f.language == "rust" { let _ = l.files.insert(f.path.clone()) } }
+    if l.files.is_empty() { return l }
+    let manifests: Vec<Manifest> = []
+    for f in inv.files {
+        if f.name != "Cargo.toml" { continue }
+        let data = try { read_inside(root, f.path, 1048576)? } catch { std.sys.IoError { .. } => continue }
+        manifests.push(read_cargo(f.parent, std.text.from_utf8_lossy(data.view_of())))
+    }
+    let lib_of: Map<str, str> = Map.new()
+    let owners: Map<str, u64> = Map.new()
+    for i in 0..manifests.len() {
+        let m = manifests[i]
+        owners.insert(m.folder.clone(), i)
+        let lib = child_path(m.folder, if m.lib.is_empty() { "src/lib.rs" } else { m.lib.clone() })
+        if l.files.contains(lib) { lib_of.insert(m.folder.clone(), lib.clone()); grow_crate(mut l, known, lib, crate_name(m.name)) }
+    }
+    // Programs, tests and examples are crates of their own.
+    for m in manifests {
+        for at in [child_path(m.folder, "src/main.rs"), child_path(m.folder, "build.rs")] { grow_crate(mut l, known, at, crate_name(m.name)) }
+        for b in m.bins { if join_inside(m.folder, b) is .Some(at) { grow_crate(mut l, known, at, crate_name(m.name)) } }
+    }
+    for f in inv.files {
+        if f.language != "rust" { continue }
+        let (folder, up) = if f.name == "main.rs" && !f.parent.ends_with("src") { (parent_of(f.parent), true) } else { (f.parent.clone(), false) }
+        for place in ["src/bin", "tests", "benches", "examples"] {
+            if folder != place && !folder.ends_with("/$place") { continue }
+            let home = if folder == place { "" } else { folder[0..folder.len() - place.len() - 1].clone() }
+            if owners.lookup(home) is .Some(i) { if !up || place != "tests" || f.name == "main.rs" { grow_crate(mut l, known, f.path, crate_name(manifests[i].name)) } }
+        }
+    }
+    // A file that nothing includes is read as a crate of its own.
+    for f in inv.files { if f.language == "rust" && !l.homes.contains(f.path) { grow_crate(mut l, known, f.path, "") } }
+    for r in l.crates.keys_view() {
+        let here: Map<str, str> = Map.new()
+        if nearest(owners, parent_of(r)) is .Some(home) {
+            let m = manifests[owners.lookup(home) ?? 0]
+            if lib_of.lookup(m.folder) is .Some(lib) { if lib != r { here.insert(crate_name(m.name), lib) } }
+            for d in m.deps {
+                let at = if d.1.is_empty() { shared_folder(manifests, owners, m.folder, d.0, false) } else if d.1 == PUBLISHED { shared_folder(manifests, owners, m.folder, d.0, true) } else { join_inside(m.folder, d.1) }
+                if at is .Some(folder) { if lib_of.lookup(folder) is .Some(lib) { here.insert(d.0.clone(), lib) } }
+            }
+        }
+        l.reach.insert(r.clone(), here)
+    }
+    for f in inv.files {
+        if f.language != "rust" { continue }
+        if known.get_view(f.path) is .Some(k) { let all: Set<str> = Set.new(); for n in k.parsed.names { let _ = all.insert(n.clone()); if n.starts_with("export ") { l.macros.insert(module_key((l.homes.lookup(f.path) ?? ("", "")).0, n[7..n.len()]), f.path.clone()) } }; l.names.insert(f.path.clone(), all) }
+    }
+    l
+}
+
+/// The folder of a dependency that says `workspace = true`, or that a `[patch]` of a folder above replaces.
+fn shared_folder(manifests: Vec<Manifest>, owners: Map<str, u64>, folder: str, name: str, patch: bool) -> Option<str> {
+    let at = folder.clone()
+    loop {
+        if owners.lookup(at) is .Some(i) {
+            let m = manifests[i]
+            if patch { for d in m.patched { if d.0 == name { return join_inside(at, d.1) } } } else if m.is_workspace { for d in m.shared { if d.0 == name { return join_inside(at, d.1) } } }
+        }
+        if at.is_empty() { return .None }
+        at = parent_of(at)
+    }
+}
+
+/// Whether `name` exists in a module of `file`, or may have been made there by a macro or taken in by a `*`. The path
+/// leads through that file in every case. `inner` is the part of the module that lies inside the file.
+fn has_rust_name(l: RustLinks, file: str, inner: str, name: str) -> bool {
+    let .Some(all) = l.names.get_view(file) else { return false }
+    all.contains(joined_module(inner, name)) || all.contains("use $inner $name") || all.contains("use $inner *") || all.contains("macro $inner")
+}
+
+/// Where a path leads from a module of a crate. `.External` stands for everything outside the folder.
+fn RustLinks.find(l: RustLinks, root: str, parts: Vec<str>) -> Target {
+    let end = parts.len()
+    if end == 1 { if l.macros.lookup(module_key(root, parts[0])) is .Some(file) { return .File { path: file } } }
+    loop {
+        let module = std.text.join([parts[i].clone() for i in 0..end], "::")
+        if l.modules.lookup(module_key(root, module)) is .Some(file) {
+            if end == parts.len() { return .File { path: file } }
+            let own = if l.homes.lookup(file) is .Some(h) { h.1.clone() } else { "" }
+            let inner = if own.is_empty() { module } else if module.len() > own.len() + 2 { module[own.len() + 2..module.len()].clone() } else { "" }
+            return if has_rust_name(l, file, inner, parts[end]) { .File { path: file } } else { .Unresolved }
+        }
+        if end == 0 { return .Unresolved }
+        end -= 1
+    }
+}
+
+/// `.None` for a name that the file itself declares or that says nothing about other files.
+fn RustLinks.resolve(l: RustLinks, from: str, spec: str, scope: str) -> Option<Target> {
+    let .Some(home) = l.homes.lookup(from) else { return .None }
+    let here = [p.clone() for p in joined_module(home.1, scope).split("::") if !p.is_empty()]
+    let parts = [p.clone() for p in spec.split("::") if p != "*" && !p.is_empty()]
+    if parts.is_empty() { return .None }
+    let first = parts[0].clone()
+    let rest = [parts[i].clone() for i in 1..parts.len()]
+    if first == "crate" || first == "self" || first == "super" {
+        let base: Vec<str> = if first == "crate" { [] } else { here.clone() }
+        if first == "super" {
+            if base.is_empty() { return .Some(.Unresolved) }
+            base.truncate(base.len() - 1)
+            while !rest.is_empty() && rest[0] == "super" { if base.is_empty() { return .Some(.Unresolved) }; base.truncate(base.len() - 1); rest = [rest[i].clone() for i in 1..rest.len()] }
+        }
+        for r in rest { base.push(r.clone()) }
+        return .Some(l.find(home.0, base))
+    }
+    let below = here.clone()
+    below.push(first.clone())
+    if l.modules.contains(module_key(home.0, std.text.join(below, "::"))) { for r in rest { below.push(r.clone()) }; return .Some(l.find(home.0, below)) }
+    if l.reach.get_view(home.0) is .Some(crates) { if crates.lookup(first) is .Some(lib) { return .Some(l.find(lib, rest)) } }
+    // `use Kind::*` takes the cases of an enum that is already here.
+    if has_rust_name(l, from, scope, first) && parts.len() > 1 { return .None }
+    if first.byte(0) >= 'A' && first.byte(0) <= 'Z' { return .None }
+    .Some(.External)
+}
+
+/// The imports of one file, and the crate it belongs to.
+pub fn RustLinks.link(l: RustLinks, path: str, p: Parsed) -> (Vec<ImportFact>, str) {
+    let out = Links { me: path.clone(), facts: [], seen: Set.new() }
+    let home = l.homes.lookup(path) ?? ("", "")
+    for i in p.imports {
+        if i.form == "mod" {
+            let cut = i.scope.find("\0") ?? 0
+            if module_file(l.files, path, path == home.0, i.scope[0..cut], i.specifier, i.scope[cut + 1..i.scope.len()]) is .Some(at) { push_link(mut out, i.specifier, i.line, "mod", "resolved", at) } else { push_link(mut out, i.specifier, i.line, "mod", "unresolved", "") }
+            continue
+        }
+        let .Some(found) = l.resolve(path, i.specifier, i.scope) else { continue }
+        match found {
+            .File { path: target } => push_link(mut out, i.specifier, i.line, i.form, "resolved", target)
+            .External => push_link(mut out, i.specifier[0..i.specifier.find("::") ?? i.specifier.len()].clone(), i.line, i.form, "external", "")
+            .Unresolved => push_link(mut out, i.specifier, i.line, i.form, "unresolved", "")
+        }
+    }
+    (out.facts.clone(), l.crates.lookup(home.0) ?? "")
+}

@@ -124,5 +124,6 @@ test "any bytes are survived by every reader" (seed: u64, mut t: std.Tape) {
     let src = ""
     for _i in 0..70u64 { src.push(parts[t.pick(parts.len())]); if t.pick(3) == 0 { src.push(" ") } }
     for name in ["a.blood", "package.blood", "workspace.blood"] { let _ = read_code(name, "blood", src) }
+    for language in ["python", "rust", "go", "typescript"] { let _ = read_code("a", language, src) }
     assert seed < 1000000
 }

@@ -1,0 +1,153 @@
+namespace bloodverse
+
+// Finds the files of a Go program. An import names a folder, so the names taken from it tell which of its files is meant.
+// `go.mod` and `go.work` say which import path each folder has.
+
+priv struct GoModule { folder: str, path: str, replaced: Vec<(str, str)> }
+
+/// The names of one package: where each is declared. The same folder can hold `shop` and `shop_test`.
+priv struct GoPackage { name: str, names: Map<str, u64>, shared: Set<str>, files: Vec<u64> }
+
+pub struct GoLinks { files: Vec<str>, modules: Vec<GoModule>, homes: Map<str, u64>, packages: Map<str, GoPackage>, main_of: Map<str, str>, works: Map<str, Vec<str>> }
+
+fn is_go_test(path: str) -> bool { path.ends_with("_test.go") }
+
+/// The words of each line of a `go.mod` or `go.work`, with the lines of a group led by the word of the group.
+fn go_lines(text: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let group = ""
+    for raw in text.lines() {
+        let line = raw[0..raw.find("//") ?? raw.len()].trim().clone()
+        let words = [unquoted(w) for w in line.replace("\t", " ").split(" ") if !w.trim().is_empty()]
+        if words.is_empty() { continue }
+        if words[0] == ")" { group = ""; continue }
+        if words.len() == 2 && words[1] == "(" { group = words[0].clone(); continue }
+        if !group.is_empty() { let whole: Vec<str> = [group.clone()]; for w in words { whole.push(w.clone()) }; words = move whole }
+        out.push(move words)
+    }
+    out
+}
+
+pub fn load_go(root: str, inv: Inventory, known: Map<str, Cached>) -> GoLinks needs { std.sys.Fs } {
+    let l = GoLinks { files: [], modules: [], homes: Map.new(), packages: Map.new(), main_of: Map.new(), works: Map.new() }
+    if ![f.path.clone() for f in inv.files if f.language == "go"].is_empty() {
+        for f in inv.files {
+            if f.name != "go.mod" && f.name != "go.work" { continue }
+            let data = try { read_inside(root, f.path, 1048576)? } catch { std.sys.IoError { .. } => continue }
+            let lines = go_lines(std.text.from_utf8_lossy(data.view_of()))
+            if f.name == "go.work" {
+                let used: Vec<str> = []
+                for w in lines { if w[0] == "use" && w.len() > 1 { if join_inside(f.parent, w[1]) is .Some(at) { used.push(at) } } }
+                l.works.insert(f.parent.clone(), used)
+                continue
+            }
+            let m = GoModule { folder: f.parent.clone(), path: "", replaced: [] }
+            for w in lines {
+                if w[0] == "module" && w.len() > 1 { m.path = w[1].clone() }
+                if w[0] == "replace" && w.len() > 3 {
+                    let to = w[w.len() - 1].clone()
+                    let local = if to.starts_with(".") { to } else if w.len() > 4 && w[w.len() - 2].starts_with(".") { w[w.len() - 2].clone() } else { "" }
+                    if !local.is_empty() { if join_inside(f.parent, local) is .Some(at) { m.replaced.push((w[1].clone(), at)) } }
+                }
+            }
+            if !m.path.is_empty() { l.homes.insert(f.parent.clone(), l.modules.len()); l.modules.push(move m) }
+        }
+    }
+    for f in inv.files {
+        if f.language != "go" { continue }
+        let .Some(k) = known.get_view(f.path) else { continue }
+        if k.parsed.spaces.is_empty() { continue }
+        let at = l.files.len()
+        l.files.push(f.path.clone())
+        let name = k.parsed.spaces[0].clone()
+        // Names in test files cannot be used by the program itself, so they have a list of their own.
+        let key = "${f.parent}\0$name${if is_go_test(f.path) { "\0in tests" } else { "" }}"
+        if !is_go_test(f.path) && name != "main" || !l.main_of.contains(f.parent) && !is_go_test(f.path) { l.main_of.insert(f.parent.clone(), name.clone()) }
+        let p = l.packages.remove(key) ?? GoPackage { name, names: Map.new(), shared: Set.new(), files: [] }
+        p.files.push(at)
+        for n in k.parsed.names { if p.names.contains(n) { if (p.names.lookup(n) ?? at) != at { let _ = p.shared.insert(n.clone()) } } else { p.names.insert(n.clone(), at) } }
+        l.packages.insert(key, move p)
+    }
+    l
+}
+
+/// The folder an import path stands for. `.External` is outside the opened folder.
+fn GoLinks.folder_of(l: GoLinks, from: str, path: str) -> Target {
+    let .Some(home) = nearest(l.homes, parent_of(from)) else { return .External }
+    let m = l.modules[l.homes.lookup(home) ?? 0]
+    let places: Vec<(str, str)> = [(m.path.clone(), m.folder.clone())]
+    for r in m.replaced { places.push(r.clone()) }
+    if nearest(l.works, home) is .Some(w) { for folder in l.works.lookup(w) ?? [] { if l.homes.lookup(folder) is .Some(i) { places.push((l.modules[i].path.clone(), folder.clone())) } } }
+    let best = ""
+    let found: Target = .External
+    for p in places {
+        if p.0.len() < best.len() || !(path == p.0 || path.starts_with("${p.0}/")) { continue }
+        best = p.0.clone()
+        let rest = if path == p.0 { "" } else { path[p.0.len() + 1..path.len()].clone() }
+        let folder = if rest.is_empty() { p.1.clone() } else { child_path(p.1, rest) }
+        found = if l.main_of.contains(folder) { .File { path: folder } } else { .Unresolved }
+    }
+    found
+}
+
+/// Where a package declares a name: one file, several, or none.
+fn GoLinks.declared(l: GoLinks, folder: str, package: str, name: str, with_tests: bool, mut out: Links, shown: str, line: u64, form: str) -> bool {
+    for key in ["$folder\0$package", "$folder\0$package\0in tests"] {
+        if key.ends_with("\0in tests") && !with_tests { continue }
+        let .Some(p) = l.packages.get_view(key) else { continue }
+        if p.names.lookup(name) is .Some(at) {
+            if p.shared.contains(name) { push_link(mut out, shown, line, form, "ambiguous", "") } else { push_link(mut out, shown, line, form, "resolved", l.files[at]) }
+            return true
+        }
+    }
+    false
+}
+
+/// What one file takes from others, and the import path of its package.
+pub fn GoLinks.link(l: GoLinks, path: str, p: Parsed) -> (Vec<ImportFact>, str) {
+    let out = Links { me: path.clone(), facts: [], seen: Set.new() }
+    if p.spaces.is_empty() { return ([], "") }
+    let folder = parent_of(path)
+    let in_test = is_go_test(path)
+    // The short name of each import, and the folder it leads to. An empty folder is outside.
+    let short: Map<str, (str, u64)> = Map.new()
+    let open: Vec<str> = []
+    for i in p.imports {
+        match l.folder_of(path, i.specifier) {
+            .External => { push_link(mut out, i.specifier, i.line, i.form, "external", "") }
+            .Unresolved => { push_link(mut out, i.specifier, i.line, i.form, "unresolved", "") }
+            .File { path: at } => {
+                let name = l.main_of.lookup(at) ?? ""
+                if i.scope == "." { open.push(at) }
+                else if i.scope == "_" {
+                    // Nothing is named, so only a package of one file is certain.
+                    let .Some(k) = l.packages.get_view("$at\0$name") else { continue }
+                    if k.files.len() == 1 { push_link(mut out, i.specifier, i.line, i.form, "resolved", l.files[k.files[0]]) } else { push_link(mut out, i.specifier, i.line, i.form, "ambiguous", "") }
+                } else { short.insert(if i.scope.is_empty() { name } else { i.scope.clone() }, (at, i.line)) }
+            }
+        }
+    }
+    let mine: Set<str> = Set.new()
+    for n in p.names { let _ = mine.insert(n.clone()) }
+    let package = p.spaces[0].clone()
+    for u in p.uses {
+        let line = u.line.to_u64()
+        let first = first_part(u.name)
+        if first != u.name {
+            if short.lookup(first) is .Some(at) {
+                let name = u.name[first.len() + 1..u.name.len()].clone()
+                if !l.declared(at.0, l.main_of.lookup(at.0) ?? "", name, false, mut out, u.name, line, "import") { push_link(mut out, u.name, line, "import", "unresolved", "") }
+                continue
+            }
+        }
+        if mine.contains(first) { continue }
+        if l.declared(folder, package, first, in_test, mut out, first, line, "use") { continue }
+        for at in open { if l.declared(at, l.main_of.lookup(at) ?? "", first, false, mut out, first, line, "import") { break } }
+    }
+    let full = package.clone()
+    if nearest(l.homes, folder) is .Some(home) {
+        let m = l.modules[l.homes.lookup(home) ?? 0]
+        full = if folder == home { m.path.clone() } else { "${m.path}/${if home.is_empty() { folder } else { folder[home.len() + 1..folder.len()].clone() }}" }
+    }
+    (out.facts.clone(), full)
+}

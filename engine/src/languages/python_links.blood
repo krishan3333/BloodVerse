@@ -1,0 +1,93 @@
+namespace bloodverse
+
+// Finds the file of a Python module. Which folders Python searches depends on how a program is started, so the usual
+// layouts are tried: beside the outermost package, then each folder above it and its `src`.
+
+pub struct PythonLinks { files: Set<str>, folders: Set<str> }
+
+/// Modules of Python itself that projects often have folders of the same name for.
+const PYTHON_OWN: [str; 96] = [
+    "abc", "argparse", "array", "ast", "asyncio", "base64", "bisect", "builtins", "calendar", "cmd", "code", "codecs", "collections", "concurrent", "contextlib",
+    "copy", "csv", "ctypes", "dataclasses", "datetime", "decimal", "difflib", "dis", "email", "encodings", "enum", "errno", "fractions", "functools", "gc", "getpass",
+    "gettext", "glob", "graphlib", "gzip", "hashlib", "heapq", "hmac", "html", "http", "importlib", "inspect", "io", "ipaddress", "itertools", "json", "keyword",
+    "locale", "logging", "math", "mimetypes", "multiprocessing", "numbers", "operator", "os", "pathlib", "pickle", "pkgutil", "platform", "posixpath", "pprint",
+    "profile", "queue", "random", "re", "resource", "secrets", "select", "selectors", "shutil", "signal", "site", "socket", "sqlite3", "ssl", "stat", "statistics",
+    "string", "struct", "subprocess", "symtable", "sys", "tarfile", "tempfile", "test", "textwrap", "threading", "time", "token", "tokenize", "traceback", "types", "typing",
+    "unittest", "urllib", "uuid",
+]
+
+pub fn load_python(inv: Inventory) -> PythonLinks {
+    let l = PythonLinks { files: Set.new(), folders: Set.new() }
+    for f in inv.files {
+        if f.language != "python" { continue }
+        let _ = l.files.insert(f.path.clone())
+        let up = f.parent.clone()
+        while !up.is_empty() && l.folders.insert(up.clone()) { up = parent_of(up) }
+    }
+    l
+}
+
+fn is_package(l: PythonLinks, folder: str) -> bool { l.files.contains(child_path(folder, "__init__.py")) || l.files.contains(child_path(folder, "__init__.pyi")) }
+
+/// The file of the module at `path`, where a package comes before a file of the same name.
+fn python_file(l: PythonLinks, path: str) -> Option<str> {
+    if path.is_empty() { return .None }
+    for end in ["/__init__.py", "/__init__.pyi", ".py", ".pyi"] { if l.files.contains("$path$end") { return .Some("$path$end") } }
+    .None
+}
+
+/// The file that `from path import name` reads: the module `name` in it, or else the module itself.
+fn python_target(l: PythonLinks, path: str, name: str) -> Option<str> {
+    if !name.is_empty() && name != "*" && l.folders.contains(path) { if python_file(l, "$path/$name") is .Some(hit) { return .Some(hit.clone()) } }
+    python_file(l, path)
+}
+
+fn python_answer(found: Option<str>) -> Target { if found is .Some(hit) { .File { path: hit.clone() } } else { .Unresolved } }
+
+pub fn PythonLinks.resolve(l: PythonLinks, from: str, module: str, name: str) -> Target {
+    let dots: u64 = 0
+    while dots < module.len() && module.byte(dots) == '.' { dots += 1 }
+    let rest = module[dots..module.len()].clone().replace(".", "/")
+    let folder = parent_of(from)
+    if dots > 0 {
+        for _i in 1..dots { if folder.is_empty() { return .Unresolved }; folder = parent_of(folder) }
+        let base = if rest.is_empty() { folder.clone() } else { child_path(folder, rest) }
+        if base.is_empty() { return python_answer(if name.is_empty() || name == "*" { python_file(l, "__init__") } else { python_top(l, name) }) }
+        return python_answer(python_target(l, base, name))
+    }
+    let first = module[0..module.find(".") ?? module.len()].clone()
+    while !folder.is_empty() && is_package(l, folder) { folder = parent_of(folder) }
+    let own = is_one_of(first, PYTHON_OWN)
+    let here = folder == parent_of(from)
+    loop {
+        for base in [folder.clone(), child_path(folder, "src")] {
+            let at = child_path(base, rest)
+            if python_target(l, at, name) is .Some(hit) { if !own || here { return .File { path: hit.clone() } } }
+            if !own && (l.folders.contains(child_path(base, first)) || python_file(l, child_path(base, first)).is_some()) && is_package(l, child_path(base, first)) { return .Unresolved }
+        }
+        here = false
+        if folder.is_empty() { return .External }
+        folder = parent_of(folder)
+    }
+}
+
+/// `from . import name` in a file at the top of the opened folder.
+fn python_top(l: PythonLinks, name: str) -> Option<str> { if python_file(l, name) is .Some(hit) { .Some(hit.clone()) } else { python_file(l, "__init__") } }
+
+/// The imports of one file, and the outermost package it is in.
+pub fn PythonLinks.link(l: PythonLinks, path: str, p: Parsed) -> (Vec<ImportFact>, str) {
+    let out = Links { me: path.clone(), facts: [], seen: Set.new() }
+    for i in p.imports {
+        if !i.literal { push_link(mut out, i.specifier, i.line, i.form, "nonliteral", ""); continue }
+        let shown = if i.scope.is_empty() || i.scope == "*" { i.specifier.clone() } else if i.specifier.ends_with(".") { "${i.specifier}${i.scope}" } else { "${i.specifier}.${i.scope}" }
+        match l.resolve(path, i.specifier, i.scope) {
+            .File { path: target } => push_link(mut out, shown, i.line, i.form, "resolved", target)
+            .External => push_link(mut out, i.specifier, i.line, i.form, "external", "")
+            .Unresolved => push_link(mut out, shown, i.line, i.form, "unresolved", "")
+        }
+    }
+    let top = parent_of(path)
+    let name = ""
+    while !top.is_empty() && is_package(l, top) { name = if name.is_empty() { name_of(top) } else { "${name_of(top)}.$name" }; top = parent_of(top) }
+    (out.facts.clone(), name)
+}

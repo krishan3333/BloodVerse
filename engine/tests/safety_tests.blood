@@ -35,11 +35,14 @@ test "the fixture's files and imports are the ones really there" {
             "src/main.ts import src/styles.css", "src/main.ts import src/util/format.ts", "src/session.ts import src/auth.ts",
         ]
         let loose = ["${i.specifier} ${i.outcome} ${i.line}" for i in g.looseImports]
-        assert loose == ["react external 3", "./missing unresolved 4", "@/nowhere unresolved 5", "<expression> nonliteral 17"]
+        loose.sort()
+        assert loose == ["./missing unresolved 4", "<expression> nonliteral 17", "@/nowhere unresolved 5", "os external 1", "react external 3"]
+        // A language without a reader says so.
+        assert node_at(g, "README.md").analysis != Option.Some("outline-imports")
         let main = node_at(g, "src/main.ts")
         assert main.loc == Option.Some(20u64) && main.analysis == Option.Some("outline-imports") && main.parentId == Option.Some("folder:src")
         assert main.bytes == Option.Some(std.sys.Fs.lstat(std.path.join(FIXTURE, "src/main.ts"))?.len)
-        assert node_at(g, "tools/report.py").analysis == Option.Some("basic") && node_at(g, "native/hello.blood").analysis == Option.Some("outline-imports")
+        assert node_at(g, "tools/report.py").analysis == Option.Some("outline-imports") && node_at(g, "native/hello.blood").analysis == Option.Some("outline-imports")
         assert node_at(g, "dir with space/ünïcode.ts").analysis == Option.Some("outline-imports")
         assert !g.diagnostics.is_empty()
         for d in g.diagnostics { assert d.path == "src/broken.ts" }
