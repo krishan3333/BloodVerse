@@ -9,6 +9,10 @@
 [![MIT license](https://img.shields.io/badge/License-MIT-E52A3C?style=flat-square&labelColor=151518)](LICENSE)
 [![Pull requests welcome](https://img.shields.io/badge/PRs-welcome-E52A3C?style=flat-square&labelColor=151518)](CONTRIBUTING.md)
 
+<a href="https://github.com/krishan3333/BloodVerse/releases/latest"><img src="docs/images/download.svg" alt="Download BloodVerse for Windows" width="300"></a>
+
+<sub>Portable ZIP, 2.7 MB. Nothing to install.</sub>
+
 [Features](#features) · [Install](#install) · [Controls](#controls) · [Languages](#language-support) · [Safety](#safety) · [Contribute](#contribute)
 
 </div>
@@ -22,6 +26,13 @@ account and no upload.
 ![The source of three.js as a city of 768 buildings, with the file list on the left and project totals on the right](docs/images/city.png)
 
 <p align="center"><sub>The source of three.js: 768 files and 3,135 imports.</sub></p>
+
+## See it in 26 seconds
+
+<a href="docs/videos/bloodverse.mp4?raw=true"><img src="docs/images/tour.webp" alt="The camera flies to FileLoader.js. Nine files import it, and six more could be affected"></a>
+
+[Play the video](docs/videos/bloodverse.mp4?raw=true). It shows BloodVerse drawing three.js, Flask, ripgrep, the GitHub
+CLI, its own code and a made-up shop.
 
 ## Features
 
@@ -105,11 +116,11 @@ A magenta diamond marks files with brackets, text or comments that never close, 
 </td>
 <td valign="top">
 
-**Watch it in motion**
+**Find imports that go in a circle**
 
-<a href="docs/videos/bloodverse.mp4?raw=true"><img src="docs/images/tour.webp" alt="The city turning, with its import cables"></a>
+<img src="docs/images/circles.png" alt="The inspector lists helpers.py and wrappers.py as a possible circle">
 
-The [48-second tour](docs/videos/bloodverse.mp4?raw=true) shows all of this on a sample shop.
+The inspector shows files that need each other. Here are two from Flask.
 
 </td>
 </tr>
@@ -131,8 +142,27 @@ The [48-second tour](docs/videos/bloodverse.mp4?raw=true) shows all of this on a
 
 ## Install
 
-You need **Windows 11**, **Blood 0.0.26** and its C toolchain. [Toolchain](docs/toolchain.md) lists the exact versions.
-Git is optional.
+1. **[Download the ZIP](https://github.com/krishan3333/BloodVerse/releases/latest)** for 64-bit Windows 11.
+2. Unpack it where you like.
+3. Start `bloodverse.exe` and choose **Open a folder**, or drop a folder on `bloodverse.exe`.
+
+There is nothing else to install: no Blood, no compiler, no runtime. Git is optional and adds the status of each file. The ZIP
+is 2.7 MB, and 5.4 MB when unpacked.
+
+Windows may say "Windows protected your PC", because the programs are not signed. Compare the ZIP with `SHA256SUMS.txt` on the
+release page, then choose **More info** and **Run anyway**:
+
+```powershell
+Get-FileHash BloodVerse-0.3.0-windows-x64.zip
+```
+
+To remove BloodVerse, delete its folder.
+
+![The start screen, with the BloodVerse logo, a button to open a folder and a skyline](docs/images/start.png)
+
+### Build it yourself
+
+You need **Blood 0.0.26** and its C toolchain. [Toolchain](docs/toolchain.md) lists the exact versions.
 
 ```powershell
 git clone https://github.com/krishan3333/BloodVerse.git
@@ -141,15 +171,9 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 bin\bloodverse.exe "C:\path\to\project"
 ```
 
-Or start `bin\bloodverse.exe` by itself and choose **Open a folder**.
-
-![The start screen, with the BloodVerse logo, a button to open a folder and a skyline](docs/images/start.png)
-
 ### Try the sample
 
-```powershell
-bin\bloodverse.exe fixtures\mixed-repo
-```
+Open the folder `fixtures\mixed-repo` of this repository.
 
 1. Press **Ctrl+F**, type `session.ts` and select `src/session.ts`.
 2. **Imported by** lists `src/auth.ts`.
@@ -177,12 +201,16 @@ The magenta diamond on `broken.ts` is there on purpose.
 ### Command line
 
 ```powershell
-bin\bloodverse-cli.exe scan FOLDER            # the graph as JSON
-bin\bloodverse-cli.exe impact FOLDER FILE     # what depends on FILE
-bin\bloodverse-cli.exe cycles FOLDER          # files that import each other in a circle
+bloodverse-cli.exe scan FOLDER            # the graph as JSON
+bloodverse-cli.exe impact FOLDER FILE     # what depends on FILE
+bloodverse-cli.exe cycles FOLDER          # files that import each other in a circle
 ```
 
 ## Language support
+
+![helpers.py of Flask selected: ten files import it, 65 more may be affected](docs/images/python.png)
+
+<p align="center"><sub>Flask: changing helpers.py touches ten files directly, and may affect 65 more.</sub></p>
 
 | Files | Size, lines, Git status | Outline | Imports and impact | Structural errors |
 | --- | :-: | :-: | :-: | :-: |
@@ -199,6 +227,24 @@ listed apart in the inspector, and never count as an impact.
 Java, Kotlin, Swift, C, C++, C#, Ruby, PHP, Vue, Svelte, CSS, HTML, SQL and others are recognised by file name and have
 colours of their own. The inspector says "Size and language only" for them. Want imports for one of them?
 [Adding a language](docs/architecture.md#adding-a-language) takes five steps.
+
+### How well it was checked
+
+The links were compared with the languages' own tools: every one of BloodVerse's 1,083 links in Blood code was confirmed by the
+Blood compiler, and 9,121 of 9,125 links in Django match Python's own parser. [Toolchain](docs/toolchain.md#measured) has
+all results, also the misses.
+
+## Speed
+
+| | 1,000 files | 10,000 files | Django, 7,061 files |
+| --- | --- | --- | --- |
+| First scan | 0.06 s | 0.22 s | 0.63 s |
+| After you save a file | 0.05 s | 0.08 s | |
+| Scan with nothing changed | 0.05 s | 0.10 s | 0.32 s |
+
+Measured on an Intel Core i9-13980HX. The window waits 0.4 seconds after your last change before it looks, which is not counted here.
+The first time Windows sees new files, its virus scanner can make a scan much slower.
+[Performance](docs/performance.md) has the method, the numbers before the last changes, drawing and memory.
 
 A scan stops at 10,000 files. The city shows up to 1,000 buildings and 400 import cables, and folders past that become
 single blocks. [Limits](docs/limitations.md) has the details.

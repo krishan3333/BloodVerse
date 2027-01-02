@@ -35,7 +35,7 @@ Copy-Item "$blood/THIRD-PARTY-NOTICES.md" "$stage/licenses/Blood-THIRD-PARTY-NOT
 Copy-Item "$blood/UNICODE-LICENSE.txt" "$stage/licenses/Unicode-LICENSE.txt"
 
 @"
-BloodVerse $version for 64-bit Windows 10 and 11
+BloodVerse $version for 64-bit Windows 11. Windows 10 has not been tested.
 
 Start bloodverse.exe and choose a folder, or drop a folder on bloodverse.exe.
 Nothing has to be installed. Keep vcruntime140.dll beside the programs.
@@ -47,6 +47,7 @@ Compare the SHA-256 of the ZIP with SHA256SUMS.txt on the release page, then cho
 Command line:
   bloodverse-cli.exe scan FOLDER           the graph as JSON
   bloodverse-cli.exe impact FOLDER FILE    what depends on FILE
+  bloodverse-cli.exe cycles FOLDER         files that import each other in a circle
 
 Nothing in the folder is run or changed, and nothing leaves your computer.
 Git is optional. It adds the status of each file.

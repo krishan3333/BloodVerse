@@ -50,15 +50,31 @@ Keep each pull request to one subject. Start commit messages with `feat:`, `fix:
 
 [Architecture](docs/architecture.md) explains each file, and how to add a language.
 
+## How a release is made
+
+1. Set the version in `app/package.blood`, `engine/package.blood` and `engine/src/protocol.blood`.
+2. Write `CHANGELOG.md` and `docs/releases/vVERSION.md`.
+3. Pack and try it:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File build.ps1
+   powershell -ExecutionPolicy Bypass -File package.ps1
+   powershell -ExecutionPolicy Bypass -File verify-package.ps1 dist\BloodVerse-VERSION-windows-x64.zip
+   ```
+
+4. The maintainer pushes the tag `vVERSION`. GitHub builds the ZIP, tries it in a Windows without development tools, and makes a
+   **draft** release. Nobody sees it until the maintainer publishes it.
+
 ## Rules for the code
 
-- Write it in Blood. Other languages are used only for the two scripts that start the build and the tests.
+- Write it in Blood. Other languages are used only for the PowerShell scripts that build, test and pack it, and for the GitHub workflows.
 - Use Blood 0.0.26, and check names with `blood show --docs NAME`.
 - Treat every opened folder as untrusted. Never run anything from it, write to it, follow links out of it, or show files
   that look like secrets.
 - Do not add network access, accounts or tracking.
 - Show only what was really found. An import that cannot be followed is reported, never guessed.
-- If the speed could change, compare `bin\bloodverse-bench.exe 10000` before and after. `build.ps1 -All` builds it.
+- If the speed could change, compare `bin\bloodverse-bench.exe 10000` before and after. `build.ps1 -All` builds it. [Performance](docs/performance.md)
+  has the last results.
 
 ## License
 
