@@ -1,12 +1,5 @@
 namespace bloodverse
 
-/// An import as written. `literal` is false when the path is computed while the program runs.
-pub struct RawImport { specifier: str, line: u64, form: str, literal: bool }
-
-/// What one file says by itself, before its imports are matched to other files.
-pub struct Parsed { symbols: Vec<SymbolFact>, imports: Vec<RawImport>, diagnostics: Vec<Diagnostic> }
-
-const MAX_DIAGNOSTICS: u64 = 20
 const MAX_NESTING: u64 = 64
 
 priv struct Outline { symbols: Vec<SymbolFact> }
@@ -405,11 +398,6 @@ pub fn parse_module(path: str, s: [u8]) -> Parsed {
     }
     let o = Outline { symbols: [] }
     outline_block(s, toks, 0, toks.len(), "", 0, mut o)
-    let diagnostics: Vec<Diagnostic> = []
-    for p in problems {
-        if diagnostics.len() >= MAX_DIAGNOSTICS { break }
-        diagnostics.push(Diagnostic { path: path.clone(), line: .Some(p.line), severity: "error", source: "bloodverse", message: p.message.clone() })
-    }
     let Outline { symbols } = move o
-    Parsed { symbols, imports: find_imports(s, toks, low.ends_with(".d.ts") || low.ends_with(".d.mts") || low.ends_with(".d.cts")), diagnostics }
+    Parsed { symbols, imports: find_imports(s, toks, low.ends_with(".d.ts") || low.ends_with(".d.mts") || low.ends_with(".d.cts")), diagnostics: diagnostics_of(path, problems) }
 }

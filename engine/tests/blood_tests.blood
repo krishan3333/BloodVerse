@@ -1,0 +1,128 @@
+namespace bloodverse
+
+/// A project in memory, scanned and linked.
+fn linked(files: [(str, str)]) -> Model needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, EngineError } {
+    write_all(files)?
+    let ScanResult { inventory, parsed } = scan_files("/r", Limits {}, false, Map.new())?
+    let facts = link_files("/r", inventory, parsed)
+    Model.from_graph(build_graph(GraphRequest { schemaVersion: SCHEMA_VERSION, revision: 1, projectName: "r", gitState: "none", inventory, facts, git: [] })?)
+}
+
+/// What one file imports and mentions, one thing on each line: confirmed files first.
+fn links_of(m: Model, path: str) -> str {
+    let .Some(at) = m.find(path) else { return "no such file" }
+    let out = ["${m.graph.edges[e].evidence.form} ${m.graph.nodes[m.target_of(e)].path} ${m.graph.edges[e].evidence.line}" for e in m.out_edges[at]]
+    for i in m.loose[at] { let l = m.graph.looseImports[i]; out.push("${l.outcome} ${l.specifier}${if m.possible_target(i) is .Some(t) { " ${m.graph.nodes[t].name}" } else { "" }} ${l.line}") }
+    std.text.join(out, "\n")
+}
+
+fn blood_shop() -> Vec<(str, str)> {
+    [
+        ("workspace.blood", "Workspace { members: [\"shop\", \"libs/*\"] }"),
+        ("shop/package.blood", "/// The shop.\nPackage {\n    name: \"shop\"\n    deps: [\n        Dep { name: \"money\", caps: [.Fs] }\n        Dep { name: \"near\", source: .Path { path: \"../other/near\" } }\n        Dep { name: \"ui\", source: .Blood }\n    ]\n}"),
+        ("libs/money/package.blood", "Package { name: \"money\" }"),
+        ("libs/money/money.blood", "namespace money\npub struct Price { pub cents: u64 }\npub fn Price.show_short(p: Price) -> str { \"\" }\npub fn round_up(p: Price) -> Price { p }\n"),
+        ("libs/hidden/package.blood", "Package { name: \"hidden\" }"),
+        ("libs/hidden/hidden.blood", "namespace hidden\npub fn secret() {}\n"),
+        ("other/near/package.blood", "Package { name: \"near\" }"),
+        ("other/near/near.blood", "namespace near\npub const LIMIT: u64 = 3\n"),
+        ("shop/src/cart.blood", "namespace shop\n\npub struct Cart { total: money.Price }\npub fn Cart.add(mut c: Cart, n: u64) { helper(n) }\nfn helper(n: u64) {}\n"),
+    ]
+}
+
+fn with(move files: Vec<(str, str)>, more: [(str, str)]) -> Vec<(str, str)> {
+    for f in more { files.push((f.0.clone(), f.1.clone())) }
+    files
+}
+
+test "Blood names lead to files of the same namespace, of dependencies, and of other folders in a path" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let m = linked(with(blood_shop(), [("shop/src/main.blood", "namespace shop.main\n@derive(std.Json) pub struct Page { c: shop.Cart }\npub fn main() {\n    let p = money.round_up(money.Price { cents: near.LIMIT })\n    ui.app.run(\"$${shop.helper(1)}\")\n}\n"),
+            ("shop/src/sale.blood", "namespace shop\nfn sale(c: Cart) -> str { helper(2); \"$${helper(3)}\" }\n")]))?
+        std.test.assert_eq("main", links_of(m, "shop/src/main.blood"),
+            "use libs/money/money.blood 4\nuse other/near/near.blood 4\nuse shop/src/cart.blood 2\nexternal std 2\nexternal ui.app 5")
+        std.test.assert_eq("sale", links_of(m, "shop/src/sale.blood"), "use shop/src/cart.blood 2")
+        std.test.assert_eq("manifest", links_of(m, "shop/package.blood"), "package libs/money/package.blood 5\npackage other/near/package.blood 6\nexternal ui 7")
+        let node = m.graph.nodes[m.find("shop/src/main.blood") ?? 0]
+        assert node.package == Option.Some("shop") && node.analysis == Option.Some("outline-imports")
+    }
+}
+
+test "a package is only reached when the manifest lists it, and missing names are said to be missing" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let m = linked(with(blood_shop(), [("shop/src/a.blood", "namespace shop\nfn a() { hidden.secret(); money.gone(); shop.nothing() }\n")]))?
+        std.test.assert_eq("a", links_of(m, "shop/src/a.blood"), "unresolved money.gone 2\nunresolved shop.nothing 2")
+    }
+}
+
+test "local names, fields, cases of an enum and words in text are not mentions" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let src = "namespace shop\nenum Kind { Cart, Other { n: u64 } }\nfn a(helper: u64) -> u64 { helper }\nfn b() { let helper = 1; take(helper) }\nfn c(x: Option<u64>) { if x is .Some(helper) { take(helper) } }\nfn d(xs: Vec<u64>) { for helper in xs { take(helper) } }\nfn e() { f({ helper => helper }) }\nfn f(k: Kind) { match k { .Cart => 1, .Other { helper } => helper } }\n// helper()\nfn g() { take(\"helper() $$$$helper $$$${helper()}\"); x.helper }\nfn h() { let shop.Row { helper, .. } = row; helper }\n"
+        let m = linked(with(blood_shop(), [("shop/src/a.blood", src)]))?
+        std.test.assert_eq("a", links_of(m, "shop/src/a.blood"), "unresolved shop.Row 11")
+    }
+}
+
+test "a method on a value is only possible, and a name that several files declare is ambiguous" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let m = linked(with(blood_shop(), [
+            ("shop/src/a.blood", "namespace shop\nfn a(p: Thing) { p.show_short(); p.len(); start() }\n"),
+            ("shop/src/on_windows.blood", "namespace shop\npub fn start() {}\n"), ("shop/src/on_linux.blood", "namespace shop\npub fn start() {}\n"),
+        ]))?
+        std.test.assert_eq("a", links_of(m, "shop/src/a.blood"), "possible .show_short money.blood 2\nambiguous shop.start 2")
+        // A possible link is never part of an impact.
+        assert m.reach(m.find("libs/money/money.blood") ?? 0).len() == 1 && m.graph.stats.unresolvedImports == 1
+    }
+}
+
+test "a package outside the workspace does not take the place of a member with the same name" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let m = linked(with(blood_shop(), [("package.blood", "Package { name: \"money\" }"), ("shop/src/a.blood", "namespace shop\nfn a() { money.round_up(x) }\n")]))?
+        assert links_of(m, "shop/src/a.blood") == "use libs/money/money.blood 2"
+        assert matches_member(["pkg", "**"], ["pkg", "a", "b"]) && matches_member(["*"], ["a"]) && !matches_member(["apps", "*"], ["apps", "a", "b"]) && matches_member(["**"], [])
+    }
+}
+
+test "Blood outlines keep lines, attributes, raw names and full names" {
+    let p = read_blood("a.blood", "namespace std.rt\n\n@prelude pub trait std.Clone {}\npub struct std.os.Spec {\n  a: u64\n}\n@cold\npriv fn go() {\n}\nnamespace std.r#test;\nfn r#type() {}\n")
+    std.test.assert_eq("names", std.text.join(p.names, " "), "std.Clone std.os.Spec std.rt.go std.test.type")
+    std.test.assert_eq("outline", std.text.join(["${s.kind} ${s.name} ${s.startLine ?? 0}-${s.endLine ?? 0}" for s in p.symbols], "\n"),
+        "trait std.Clone 3-3\nstruct std.os.Spec 4-6\nfunction go 8-9\nfunction type 11-11")
+}
+
+test "broken Blood names the line, and escapes are not code" {
+    assert read_blood("a.blood", "fn a() {\n  \"$$$${\"\n  '{'\n  r#\"{\"#\n  \"\"\"{\"\"\"\n}\n").diagnostics.is_empty()
+    let p = read_blood("a.blood", "fn a() {\n  (\n}\n")
+    assert p.diagnostics.len() == 1 && p.diagnostics[0].line == Option.Some(2u64) && p.symbols.len() == 1
+}
+
+test "circles are found once, with a shortest way round" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let m = linked([
+            ("a.ts", "import './b'"), ("b.ts", "import './c'\nimport './far'"), ("c.ts", "import './a'"), ("far.ts", "import './c'"), ("lone.ts", "import './a'"),
+            ("x.ts", "import './y'"), ("y.ts", "import './x'"), ("self.ts", "import './self'"),
+        ])?
+        let names = ["${std.text.join([m.graph.nodes[n].name.clone() for n in g], " ")} by ${std.text.join([m.graph.nodes[n].name.clone() for n in m.circle(g[0])], " ")}" for g in m.circles]
+        std.test.assert_eq("circles", std.text.join(names, "\n"), "a.ts b.ts c.ts far.ts by a.ts b.ts c.ts\nx.ts y.ts by x.ts y.ts")
+        assert m.circle(m.find("lone.ts") ?? 0).is_empty() && m.circle_report().circles.len() == 2
+    }
+}
+
+test "a long circle is followed to its end" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let files: Vec<(str, str)> = [("f$i.ts", "import './f${(i + 1) % 60}'") for i in 0..60u64]
+        let m = linked(files)?
+        assert m.circles.len() == 1 && m.circle(0).len() == 60
+    }
+}
+
+test "any bytes are survived by every reader" (seed: u64, mut t: std.Tape) {
+    let parts = [
+        "fn", "struct", "namespace", "a.b", "{", "}", "(", ")", "[", "]", "\"", "'", "`", "$", "$${", "#", "r#\"", "\"#", "\"\"\"", "'''", "f\"", "\\", "\n", "    ", "/*", "*/", "//", "=>", "=", ":", "::", ".", "..",
+        ",", "@", "|", "<", ">", "let", "for", "is", "in", "test", "enum", "pub", "ü", "def", "class", "import", "from", "as", "use", "mod", "impl", "trait", "type", "func", "package", "const", "var", "Package", "deps", "Dep", "name", "*", ";", "&", "!", "'a", "1",
+    ]
+    let src = ""
+    for _i in 0..70u64 { src.push(parts[t.pick(parts.len())]); if t.pick(3) == 0 { src.push(" ") } }
+    for name in ["a.blood", "package.blood", "workspace.blood"] { let _ = read_code(name, "blood", src) }
+    assert seed < 1000000
+}

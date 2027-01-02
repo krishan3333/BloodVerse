@@ -1,0 +1,221 @@
+namespace bloodverse
+
+// Reads Blood source as text. The Blood compiler is never run on a scanned folder, so a project cannot run code this way.
+//
+// Blood has no imports. A file mentions others by qualified names, such as `shop.cart.total`, or by plain names of its own
+// namespace. This reader collects every name that is not a local one. `blood_links.blood` then finds who declares it.
+
+const BLOOD_KINDS: [str; 11] = ["fn", "struct", "enum", "trait", "service", "layer", "bundle", "const", "type", "test", "impl"]
+const BLOOD_MODIFIERS: [str; 7] = ["pub", "priv", "linear", "shareable", "extern", "default", "dyn"]
+const BLOOD_WORDS: [str; 48] = [
+    "let", "mut", "move", "view", "is", "in", "if", "else", "match", "loop", "while", "for", "continue", "return", "break", "try", "catch",
+    "provide", "defer", "errdefer", "fn", "struct", "enum", "trait", "service", "layer", "bundle", "const", "type", "impl", "needs", "fails",
+    "where", "pub", "priv", "true", "false", "assert", "fail", "scope", "fork", "linear", "shareable", "extern", "dyn", "requires", "ensures", "from",
+]
+
+/// Whether a declaration starts at token `i`, which is not inside brackets.
+fn starts_item(s: [u8], toks: [Tok], i: u64) -> bool {
+    starts_line(toks, i) && (is_punct(toks[i], '@') || is_word(s, toks[i], "namespace") || is_any_word(s, toks[i], BLOOD_MODIFIERS) || is_any_word(s, toks[i], BLOOD_KINDS))
+}
+
+/// Binds token `i`, unless it is part of a path such as `shop.Cart` or `.Row`.
+fn bind(s: [u8], toks: [Tok], i: u64, mut names: Set<str>) {
+    let t = toks[i]
+    if t.kind != .Name || (t.mark >= 'A' && t.mark <= 'Z') || byte_at(s, t.end) == '.' || (t.start > 0 && s[t.start - 1] == '.') { return }
+    let _ = names.insert(text_of(s, t))
+}
+
+fn bind_all(s: [u8], toks: [Tok], from: u64, to: u64, mut names: Set<str>) {
+    for i in from..std.num.min(to, toks.len()) { bind(s, toks, i, mut names) }
+}
+
+/// Binds the names before the `=>` at token `i`: the parameters of a closure, or a pattern.
+fn bind_arm(s: [u8], toks: [Tok], from: u64, i: u64, mut names: Set<str>) {
+    let at = i
+    while at > from {
+        let t = toks[at - 1]
+        if at < i && toks[at].line > t.end_line && !is_punct(t, ',') && !is_punct(t, '|') { return }
+        if t.kind == .Close && t.mate >= from && t.mate < at { bind_all(s, toks, t.mate, at, mut names); at = t.mate; continue }
+        if t.kind == .Name { bind(s, toks, at - 1, mut names) } else if !(is_punct(t, ',') || is_punct(t, '.') || is_punct(t, '|')) { return }
+        at -= 1
+    }
+}
+
+/// The local names of one declaration. A name that is local anywhere in it counts as local everywhere in it.
+fn local_names(s: [u8], toks: [Tok], from: u64, to: u64) -> Set<str> {
+    let names: Set<str> = Set.new()
+    for i in from..to {
+        let t = toks[i]
+        if t.kind == .Punct && same(s, t, "=>") { bind_arm(s, toks, from, i, mut names); continue }
+        if t.kind != .Name { continue }
+        if is_punct(tok_at(toks, i + 1), ':') { bind(s, toks, i, mut names) }
+        if is_word(s, t, "let") {
+            let at = i + 1
+            while at < to && !is_punct(toks[at], '=') && toks[at].line <= t.line + 20 { bind(s, toks, at, mut names); at += 1 }
+        } else if is_word(s, t, "for") {
+            let at = i + 1
+            while at < to && !is_word(s, toks[at], "in") && at < i + 40 { bind(s, toks, at, mut names); at += 1 }
+        } else if is_word(s, t, "is") {
+            let at = i + 1
+            while at < to && (is_punct(toks[at], '.') || toks[at].kind == .Name) { at += 1 }
+            let g = tok_at(toks, at)
+            if is_open(g, '(') { bind_all(s, toks, at, g.mate, mut names) } else if is_open(g, '{') {
+                // `.Row { a, b }` is a pattern, and `.None { body }` is not.
+                let simple = true
+                for k in at + 1..std.num.min(g.mate, to) { if !(toks[k].kind == .Name || is_punct(toks[k], ',') || is_punct(toks[k], ':') || is_punct(toks[k], '.')) { simple = false } }
+                if simple { bind_all(s, toks, at, g.mate, mut names) }
+            }
+        }
+    }
+    names
+}
+
+fn push_use(move name: str, line: u64, space: u64, mut seen: Set<str>, mut p: Parsed) {
+    if seen.insert("$space $name") { p.uses.push(Use { name, line: line.to_u32(), space: space.to_u32() }) }
+}
+
+/// Adds every name between two tokens that is not local, once for each namespace.
+fn collect_uses(s: [u8], toks: [Tok], from: u64, to: u64, declared: u64, space: u64, mut seen: Set<str>, mut p: Parsed) {
+    // The cases of an enum are names of its own.
+    let variant = to
+    if declared > from && declared < to && is_word(s, toks[declared - 1], "enum") {
+        let at = declared
+        while at < to && !is_open(toks[at], '{') { at += 1 }
+        variant = at + 1
+    }
+    let locals = local_names(s, toks, from, to)
+    let i = from
+    while i < to {
+        let t = toks[i]
+        let at = i
+        i += 1
+        if at == variant {
+            let next = at
+            while next < to && !is_punct(toks[next], ',') && (next == at || !starts_line(toks, next)) && toks[next].kind != .Close { next = after(toks, next) }
+            variant = if next < to && is_punct(toks[next], ',') { next + 1 } else { std.num.max(next, at + 1) }
+            if t.kind == .Name { continue }
+        }
+        if t.kind != .Name || at == declared || is_any_word(s, t, BLOOD_WORDS) || (at > from && is_word(s, toks[at - 1], "fn")) { continue }
+        // `.Some` and `value.method` name nothing by themselves.
+        if at > 0 && toks[at - 1].kind == .Punct && toks[at - 1].mark == '.' && toks[at - 1].end == t.start && toks[at - 1].end == toks[at - 1].start + 1 {
+            // `value.method(` is kept with its dot: the type of the value is not known.
+            if at > 1 && toks[at - 2].end == toks[at - 1].start && is_open(tok_at(toks, i), '(') { push_use(".${text_of(s, t)}", t.line, space, mut seen, mut p) }
+            continue
+        }
+        let end = at + 1
+        while end + 1 < to && is_punct(toks[end], '.') && touches(s, toks, end) && toks[end + 1].kind == .Name && touches(s, toks, end + 1) { end += 2 }
+        if end == at + 1 && is_punct(tok_at(toks, end), ':') { continue }
+        i = end
+        if locals.contains(text_of(s, t)) {
+            if end > at + 1 && is_open(tok_at(toks, end), '(') { push_use(".${text_of(s, toks[end - 1])}", t.line, space, mut seen, mut p) }
+            continue
+        }
+        let (name, _) = read_path(s, toks[0..end], at, ".")
+        push_use(name, t.line, space, mut seen, mut p)
+    }
+}
+
+/// `name` as the rest of the program knows it. `namespace std.rt` may declare `std.os.Clock` under its full name.
+fn full_name(space: str, name: str) -> str {
+    if space.is_empty() || name.starts_with("${first_part(space)}.") { name.clone() } else { "$space.$name" }
+}
+
+/// Reads one declaration from token `i` on and returns the token after it.
+fn read_item(s: [u8], toks: [Tok], i: u64, space: u64, mut seen: Set<str>, mut p: Parsed) -> u64 {
+    let at = i
+    while at < toks.len() && is_punct(toks[at], '@') {
+        at += 1
+        if at < toks.len() && toks[at].kind == .Name { at = read_path(s, toks, at, ".").1 }
+        if at < toks.len() && is_open(toks[at], '(') { at = after(toks, at) }
+    }
+    while at < toks.len() && is_any_word(s, toks[at], BLOOD_MODIFIERS) { at = after(toks, at); if at < toks.len() && is_open(toks[at], '(') { at = after(toks, at) } }
+    let first = std.num.min(at, toks.len() - 1)
+    let end = after(toks, first)
+    while end < toks.len() && !starts_item(s, toks, end) { end = after(toks, end) }
+    end = std.num.min(end, toks.len())
+    let kind = toks[first]
+    let n = tok_at(toks, first + 1)
+    let declared = toks.len()
+    if is_any_word(s, kind, BLOOD_KINDS) && !is_word(s, kind, "impl") {
+        let name = ""
+        if is_word(s, kind, "test") { if n.kind == .Text { name = std.text.from_utf8_lossy(s[n.start + 1..std.num.max(n.start + 1, n.end - 1)]) } } else if n.kind == .Name {
+            let (path, next) = read_path(s, toks, first + 1, ".")
+            name = path
+            declared = first + 1
+            let full = full_name(p.spaces[space], name)
+            // `fn Cart.total` also mentions `Cart`.
+            if next > first + 2 && full != name { push_use(name[0..std.text.rfind(name, ".") ?? 0].clone(), n.line, space, mut seen, mut p) }
+            p.names.push(full)
+        }
+        if !name.is_empty() {
+            p.symbols.push(SymbolFact { name, kind: if is_word(s, kind, "fn") { "function" } else { text_of(s, kind) }, startLine: .Some(kind.line), endLine: .Some(last_line(toks, end - 1)) })
+        }
+    }
+    collect_uses(s, toks, i, end, declared, space, mut seen, mut p)
+    std.num.max(end, i + 1)
+}
+
+/// The text after `key:` between two tokens of a manifest.
+fn manifest_text(s: [u8], toks: [Tok], from: u64, to: u64, key: str) -> Option<Tok> {
+    let at = from
+    while at + 2 < std.num.min(to, toks.len()) + 1 {
+        if is_word(s, toks[at], key) && is_punct(tok_at(toks, at + 1), ':') && tok_at(toks, at + 2).kind == .Text { return .Some(toks[at + 2]) }
+        at = after(toks, at)
+    }
+    .None
+}
+
+/// Reads `package.blood`: its name becomes `names`, and each dependency an import.
+fn read_manifest(s: [u8], toks: [Tok], mut p: Parsed) {
+    let i: u64 = 0
+    while i + 1 < toks.len() && !(is_word(s, toks[i], "Package") && is_open(toks[i + 1], '{')) { i = after(toks, i) }
+    if i + 1 >= toks.len() { return }
+    let end = std.num.min(toks[i + 1].mate, toks.len())
+    if manifest_text(s, toks, i + 2, end, "name") is .Some(t) {
+        p.names.push(value_of(s, t))
+        p.symbols.push(SymbolFact { name: value_of(s, t), kind: "package", startLine: .Some(toks[i].line), endLine: .Some(last_line(toks, end)) })
+    }
+    let at = i + 2
+    while at < end {
+        if is_any_word(s, toks[at], ["deps", "test_deps"]) && is_punct(tok_at(toks, at + 1), ':') && is_open(tok_at(toks, at + 2), '[') {
+            for k in at + 3..std.num.min(toks[at + 2].mate, toks.len()) {
+                if !is_word(s, toks[k], "Dep") || !is_open(tok_at(toks, k + 1), '{') { continue }
+                let close = std.num.min(toks[k + 1].mate, toks.len())
+                let .Some(name) = manifest_text(s, toks, k + 2, close, "name") else { continue }
+                let scope = ""
+                for q in k + 2..close { if is_word(s, toks[q], "Path") && is_open(tok_at(toks, q + 1), '{') { if manifest_text(s, toks, q + 2, close, "path") is .Some(t) { scope = value_of(s, t) } } }
+                p.imports.push(RawImport { specifier: value_of(s, name), line: name.line, form: "package", scope })
+            }
+        }
+        at = after(toks, at)
+    }
+}
+
+/// Reads `workspace.blood`: the patterns of its members become `names`.
+fn read_workspace(s: [u8], toks: [Tok], mut p: Parsed) {
+    for i in 0..toks.len() {
+        if !is_word(s, toks[i], "members") || !is_open(tok_at(toks, i + 2), '[') { continue }
+        for k in i + 3..std.num.min(toks[i + 2].mate, toks.len()) { if toks[k].kind == .Text { p.names.push(value_of(s, toks[k])) } }
+        return
+    }
+}
+
+pub fn read_blood(path: str, s: [u8]) -> Parsed {
+    let Lexed { toks, problems } = lex_source(s, .Blood)
+    let p = Parsed { symbols: [], imports: [], diagnostics: diagnostics_of(path, problems), spaces: [""] }
+    let name = name_of(path)
+    if name == "package.blood" { read_manifest(s, toks, mut p); return p }
+    if name == "workspace.blood" { read_workspace(s, toks, mut p); return p }
+    let seen: Set<str> = Set.new()
+    let space: u64 = 0
+    let i: u64 = 0
+    while i < toks.len() {
+        if is_word(s, toks[i], "namespace") && tok_at(toks, i + 1).kind == .Name {
+            let (named, next) = read_path(s, toks, i + 1, ".")
+            p.spaces.push(named)
+            space = p.spaces.len() - 1
+            i = next
+        } else if is_punct(toks[i], ';') { i += 1 } else { i = read_item(s, toks, i, space, mut seen, mut p) }
+    }
+    p
+}

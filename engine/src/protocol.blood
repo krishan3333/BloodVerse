@@ -59,11 +59,13 @@ pub struct SymbolFact {
 pub struct ImportFact {
     pub specifier: str,
     pub line: u64,
-    /// `import`, `reexport`, `dynamic` or `require`.
+    /// How it is written: `import`, `reexport`, `dynamic`, `require`, `use` (a name without an import), `mod`, `path` or
+    /// `package` (a dependency in a manifest).
     pub form: str,
-    /// `resolved`, `external`, `unresolved` or `nonliteral`.
+    /// `resolved`, `external`, `unresolved`, `ambiguous` (several files could be meant), `possible` (one file could be
+    /// meant, but this is not certain) or `nonliteral`.
     pub outcome: str,
-    /// Root-relative path, only with `resolved`.
+    /// Root-relative path, only with `resolved` and `possible`.
     pub target: Option<str> = .None,
 }
 
@@ -82,6 +84,8 @@ pub struct FileFacts {
     /// `outline-imports`, `outline` or `basic`.
     pub analysis: str,
     pub reason: Option<str> = .None,
+    /// The package, crate or module that the file belongs to.
+    pub package: Option<str> = .None,
     pub symbols: Vec<SymbolFact>,
     pub imports: Vec<ImportFact>,
     pub diagnostics: Vec<Diagnostic>,
@@ -117,6 +121,7 @@ pub struct Node {
     @std.Json(omit_empty) pub content: Option<str> = .None,
     @std.Json(omit_empty) pub analysis: Option<str> = .None,
     @std.Json(omit_empty) pub analysisReason: Option<str> = .None,
+    @std.Json(omit_empty) pub package: Option<str> = .None,
     @std.Json(omit_empty) pub gitStatus: Option<str> = .None,
     @std.Json(omit_empty) pub symbols: Vec<SymbolFact> = [],
 }
@@ -142,6 +147,8 @@ pub struct LooseImport {
     pub line: u64,
     pub form: str,
     pub outcome: str,
+    /// The file that could be meant, only with `possible`.
+    @std.Json(rename: "to", omit_empty) pub target: Option<str> = .None,
 }
 
 @derive(std.Json, std.Eq)
@@ -169,6 +176,13 @@ pub struct Graph {
     pub notes: Vec<ScanNote>,
     pub stats: Stats,
 }
+
+/// Files that can all reach each other through imports. `example` is a shortest way round, from the first file.
+@derive(std.Json, std.Eq)
+pub struct Circle { pub files: Vec<str>, pub example: Vec<str> }
+
+@derive(std.Json, std.Eq)
+pub struct Circles { pub schemaVersion: u64, pub circles: Vec<Circle> }
 
 @derive(std.Json, std.Eq)
 pub struct ImpactItem { pub id: str, pub depth: u64, pub via: str }

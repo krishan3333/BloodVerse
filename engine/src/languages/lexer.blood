@@ -1,0 +1,219 @@
+namespace bloodverse
+
+// The lexer that the readers of Blood, Rust, Go and Python share. It gives the same tokens as the JavaScript one,
+// so words inside comments and text are never taken for code, and brackets know their partners.
+
+@derive(Copy, Eq)
+pub enum Style { Blood, Rust, Go, Python }
+
+fn is_word_start(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b >= 128 }
+fn is_word_part(b: u8) -> bool { is_word_start(b) || is_digit(b) }
+
+fn is_one_of(word: str, words: [str]) -> bool {
+    for w in words { if w == word { return true } }
+    false
+}
+
+fn lost_text(mut x: Lex, line: u64) { x.problems.push(Problem { line, message: "Unterminated string" }) }
+
+/// Reads to `quote`, `count` times in a row, without looking for escapes when `raw`.
+fn skip_to_quote(s: [u8], mut x: Lex, quote: u8, count: u64, raw: bool, many_lines: bool) {
+    let line = x.line
+    while x.at < s.len() {
+        let b = s[x.at]
+        if b == quote && (count < 3 || (byte_at(s, x.at + 1) == quote && byte_at(s, x.at + 2) == quote)) { x.at += count; return }
+        if b == '\\' && !raw {
+            x.at += 1
+            if byte_at(s, x.at) == '\r' && byte_at(s, x.at + 1) == '\n' { x.at += 1 }
+        } else if b == '\n' && !many_lines { lost_text(mut x, line); return }
+        if byte_at(s, x.at) == '\n' { x.line += 1 }
+        x.at += 1
+    }
+    x.at = s.len()
+    lost_text(mut x, line)
+}
+
+/// Reads Blood text. `"${f("x")}"` holds code, which becomes tokens between brackets.
+fn lex_blood_text(s: [u8], mut x: Lex, depth: u64) {
+    let (start, line) = (x.at, x.line)
+    x.at += 1
+    while x.at < s.len() && s[x.at] != '"' {
+        let b = s[x.at]
+        if b == '\\' { x.at += 1; if byte_at(s, x.at) == '\n' { x.line += 1 }; x.at += 1; continue }
+        if b == '$' && byte_at(s, x.at + 1) == '$' { x.at += 2; continue }
+        if b == '$' && byte_at(s, x.at + 1) == '{' && depth < MAX_NESTING {
+            let open = x.opens.len()
+            x.at += 2
+            add(mut x, .Open, '{', x.at - 1, x.line)
+            while x.at < s.len() && x.opens.len() > open { lex_source_token(s, mut x, .Blood, depth + 1) }
+            continue
+        }
+        if b == '\n' { x.line += 1 }
+        x.at += 1
+    }
+    if x.at >= s.len() { x.at = s.len(); lost_text(mut x, line) } else { x.at += 1 }
+    add(mut x, .Text, '"', start, line)
+}
+
+/// Reads `r#"..."#` and its relatives, when they start at `x.at + skip`.
+fn lex_hashed(s: [u8], mut x: Lex, skip: u64) -> bool {
+    let at = x.at + skip
+    let hashes: u64 = 0
+    while byte_at(s, at) == '#' { at += 1; hashes += 1 }
+    if byte_at(s, at) != '"' { return false }
+    let (start, line) = (x.at, x.line)
+    x.at = at + 1
+    while x.at < s.len() {
+        if s[x.at] == '"' {
+            let n: u64 = 0
+            while n < hashes && byte_at(s, x.at + 1 + n) == '#' { n += 1 }
+            if n == hashes { x.at += 1 + n; add(mut x, .Text, '"', start, line); return true }
+        }
+        if s[x.at] == '\n' { x.line += 1 }
+        x.at += 1
+    }
+    lost_text(mut x, line)
+    add(mut x, .Text, '"', start, line)
+    true
+}
+
+/// Reads a character such as `'x'`, or steps over a Rust lifetime such as `'a`.
+fn lex_character(s: [u8], mut x: Lex, style: Style) {
+    let start = x.at
+    let b = byte_at(s, start + 1)
+    if style == .Rust && is_word_start(b) && b < 128 && byte_at(s, start + 2) != '\'' {
+        x.at += 2
+        while x.at < s.len() && is_word_part(s[x.at]) { x.at += 1 }
+        return
+    }
+    x.at += 1
+    skip_to_quote(s, mut x, '\'', 1, false, false)
+    add(mut x, .Text, '\'', start, x.line)
+}
+
+/// Reads Python text that starts with a quote at `x.at`. `letters` holds the prefix before it, as in `rb"x"`.
+fn lex_python_text(s: [u8], mut x: Lex, start: u64, letters: str, depth: u64) {
+    let quote = s[x.at]
+    let line = x.line
+    let count: u64 = if byte_at(s, x.at + 1) == quote && byte_at(s, x.at + 2) == quote { 3 } else { 1 }
+    x.at += count
+    if !(letters.contains("f") || letters.contains("F") || letters.contains("t") || letters.contains("T")) {
+        skip_to_quote(s, mut x, quote, count, false, count == 3)
+        add(mut x, .Text, quote, start, line)
+        return
+    }
+    // `f"{names["a"]}"` may hold the same quote again inside its braces.
+    let open: u64 = 0
+    while x.at < s.len() {
+        let b = s[x.at]
+        if open > 0 && (b == '"' || b == '\'') && depth < MAX_NESTING && !(b == quote && count == 3) {
+            lex_python_text(s, mut x, x.at, "", depth + 1)
+            let _ = x.toks.pop() ?? Tok { kind: .Text, mark: 0, start: 0, end: 0, line: 0, end_line: 0 }
+            continue
+        }
+        if b == quote && (count == 1 || (byte_at(s, x.at + 1) == quote && byte_at(s, x.at + 2) == quote)) { x.at += count; add(mut x, .Text, quote, start, line); return }
+        if b == '\n' && count == 1 && open == 0 { break }
+        if b == '\\' && open == 0 { x.at += 1 } else if b == '{' {
+            if open == 0 && byte_at(s, x.at + 1) == '{' { x.at += 1 } else { open += 1 }
+        } else if b == '}' && open > 0 { open -= 1 }
+        if byte_at(s, x.at) == '\n' { x.line += 1 }
+        x.at += 1
+    }
+    x.at = std.num.min(x.at, s.len())
+    lost_text(mut x, line)
+    add(mut x, .Text, quote, start, line)
+}
+
+/// Steps over `/* */`. In Rust one comment may hold another.
+fn skip_block_comment(s: [u8], mut x: Lex, nested: bool) {
+    let line = x.line
+    let open: u64 = 1
+    x.at += 2
+    while x.at < s.len() && open > 0 {
+        let (b, n) = (s[x.at], byte_at(s, x.at + 1))
+        if b == '*' && n == '/' { open -= 1; x.at += 2; continue }
+        if nested && b == '/' && n == '*' { open += 1; x.at += 2; continue }
+        if b == '\n' { x.line += 1 }
+        x.at += 1
+    }
+    if open > 0 { x.at = s.len(); x.problems.push(Problem { line, message: "Unterminated comment" }) }
+}
+
+fn lex_word(s: [u8], mut x: Lex, style: Style, depth: u64) {
+    let start = x.at
+    let b = s[start]
+    let n = byte_at(s, start + 1)
+    if style == .Blood || style == .Rust {
+        if b == 'r' && (n == '#' || n == '"') && lex_hashed(s, mut x, 1) { return }
+        if (b == 'b' || b == 'c') && n == 'r' && lex_hashed(s, mut x, 2) { return }
+        if (b == 'b' || b == 'c') && n == '"' { x.at += 2; skip_to_quote(s, mut x, '"', 1, false, true); add(mut x, .Text, '"', start, x.line); return }
+        if b == 'b' && n == '\'' { x.at += 1; lex_character(s, mut x, .Go); return }
+        // `r#type` is the name `type`.
+        if b == 'r' && n == '#' && is_word_start(byte_at(s, start + 2)) { x.at += 2; start = x.at }
+    }
+    while x.at < s.len() && is_word_part(s[x.at]) { x.at += 1 }
+    if style == .Python && x.at - start <= 2 && (byte_at(s, x.at) == '"' || byte_at(s, x.at) == '\'') {
+        let letters = std.text.from_utf8_lossy(s[start..x.at])
+        if is_one_of(std.text.ascii_lower_str(letters), ["r", "b", "u", "f", "t", "br", "rb", "fr", "rf", "tr", "rt"]) { lex_python_text(s, mut x, start, letters, depth); return }
+    }
+    add(mut x, .Name, b, start, x.line)
+}
+
+fn lex_source_token(s: [u8], mut x: Lex, style: Style, depth: u64) {
+    let b = s[x.at]
+    let start = x.at
+    let n = byte_at(s, start + 1)
+    if b == '\n' { x.line += 1; x.at += 1; return }
+    if b <= ' ' || b == '\\' { x.at += 1; return }
+    if style == .Python { if b == '#' { skip_line(s, mut x); return } } else if b == '/' && n == '/' { skip_line(s, mut x); return }
+    else if b == '/' && n == '*' && style != .Blood { skip_block_comment(s, mut x, style == .Rust); return }
+    if is_word_start(b) { lex_word(s, mut x, style, depth); return }
+    if b == '"' || b == '\'' || (b == '`' && style == .Go) {
+        if style == .Python { lex_python_text(s, mut x, start, "", depth); return }
+        if b == '\'' { lex_character(s, mut x, style); return }
+        if b == '"' && style == .Blood && !(n == '"' && byte_at(s, start + 2) == '"') { lex_blood_text(s, mut x, depth); return }
+        let (line, count) = (x.line, if b == '"' && style == .Blood { 3u64 } else { 1u64 })
+        x.at += count
+        skip_to_quote(s, mut x, b, count, b == '`' || count == 3, style != .Go || b == '`')
+        add(mut x, .Text, b, start, line)
+        return
+    }
+    if is_digit(b) {
+        while x.at < s.len() && (is_word_part(s[x.at]) || (s[x.at] == '.' && is_digit(byte_at(s, x.at + 1)))) { x.at += 1 }
+        add(mut x, .Number, b, start, x.line)
+        return
+    }
+    x.at += 1
+    if b == '(' || b == '[' || b == '{' { add(mut x, .Open, b, start, x.line); return }
+    if b == ')' || b == ']' || b == '}' { add(mut x, .Close, b, start, x.line); return }
+    if ((b == ':' || b == '.') && n == b) || (n == '=' && (b == ':' || b == '=' || b == '!' || b == '<' || b == '>')) || (n == '>' && (b == '-' || b == '=')) { x.at += 1 }
+    add(mut x, .Punct, b, start, x.line)
+}
+
+pub fn lex_source(s: [u8], style: Style) -> Lexed {
+    let x = Lex { jsx: false }
+    if s.len() >= 3 && s[0] == 239 && s[1] == 187 && s[2] == 191 { x.at = 3 }
+    if byte_at(s, x.at) == '#' && byte_at(s, x.at + 1) == '!' && byte_at(s, x.at + 2) != '[' { skip_line(s, mut x) }
+    while x.at < s.len() { lex_source_token(s, mut x, style, 0) }
+    finish(move x)
+}
+
+/// Whether token `i` is the first one on its line.
+fn starts_line(toks: [Tok], i: u64) -> bool { i == 0 || toks[i].line > toks[i - 1].end_line }
+
+/// Whether nothing but the `r#` of a raw name stands between token `i` and the one before it.
+fn touches(s: [u8], toks: [Tok], i: u64) -> bool {
+    toks[i].start == toks[i - 1].end || (toks[i].start == toks[i - 1].end + 2 && s[toks[i].start - 1] == '#')
+}
+
+/// The names joined by `mark` from token `i` on, as one text, and the token after them.
+fn read_path(s: [u8], toks: [Tok], i: u64, mark: str) -> (str, u64) {
+    let out = text_of(s, toks[i])
+    let at = i + 1
+    while at + 1 < toks.len() && toks[at].kind == .Punct && same(s, toks[at], mark) && toks[at + 1].kind == .Name {
+        out.push(mark)
+        out.push(text_of(s, toks[at + 1]))
+        at += 2
+    }
+    (out, at)
+}

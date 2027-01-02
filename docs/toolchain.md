@@ -49,3 +49,9 @@ and examples), `typescript/lib`, `@types`, `react-dom` and `playwright-core/type
 differences found were fixed, and at the last comparison of each every symbol had the same name and lines. Eleven
 imports in `@types` still differ. All are `.` or `./`, which BloodVerse follows to the folder's index file. These
 packages guided the fixes, so other code may still show differences. The comparison script went with the web version.
+
+Blood links were compared with the answers of `blood show --callers` on 2027-01-02, for this repository and the 15 Blood
+packages it uses (`ui`, `walk`, `watch` and what they need). All 1,083 links between files were confirmed by the compiler.
+The compiler knows about 400 more, such as through methods called on values. Of 61 links called possible, 60 were right.
+Blood's own repository (9,578 files, 8,364 of them Blood) gave 119,151 links, 77 names that were not found, and no false
+syntax errors.

@@ -15,6 +15,9 @@ pub struct Model {
     /// For each node: imports that lead to no scanned file, and problems found in it.
     pub loose: Vec<Vec<u64>>,
     pub problems: Vec<Vec<u64>>,
+    /// Groups of files that can all reach each other through imports, largest first, and the group of each node.
+    pub circles: Vec<Vec<u64>>,
+    circle_at: Vec<Option<u64>>,
 }
 
 /// A file that reaches another through imports, `depth` steps away.
@@ -37,6 +40,7 @@ pub fn Model.from_graph(move graph: Graph) -> Model {
     let m = Model {
         graph, folders: [], by_path: Map.new(), folder_at: Map.new(), out_edges: Vec.filled(n, empty.clone()),
         in_edges: Vec.filled(n, empty.clone()), loose: Vec.filled(n, empty.clone()), problems: Vec.filled(n, empty.clone()),
+        circles: [], circle_at: Vec.filled(n, Option<u64>.None),
     }
     m.folders.push(Folder { path: "", name: "", files: [], folders: [], total: 0 })
     m.folder_at.insert("", 0)
@@ -69,7 +73,83 @@ pub fn Model.from_graph(move graph: Graph) -> Model {
         if m.by_path.lookup(m.graph.diagnostics[i].path) is .Some(a) { m.problems[a].push(i) }
     }
     let _ = count_files(mut m.folders, 0)
+    let circles = m.find_circles()
+    for i in 0..circles.len() { for node in circles[i] { m.circle_at[node] = .Some(i) } }
+    m.circles = circles
     m
+}
+
+/// Tarjan's algorithm, with a list in place of recursion so that a long chain cannot exhaust the stack.
+fn Model.find_circles(m: Model) -> Vec<Vec<u64>> {
+    let n = m.graph.nodes.len()
+    let order: Vec<u64> = Vec.filled(n, 0)
+    let low: Vec<u64> = Vec.filled(n, 0)
+    let open: Vec<bool> = Vec.filled(n, false)
+    let path: Vec<u64> = []
+    let found: Vec<Vec<u64>> = []
+    let count: u64 = 0
+    for start in 0..n {
+        if order[start] > 0 || m.out_edges[start].is_empty() { continue }
+        let steps: Vec<(u64, u64)> = [(start, 0)]
+        while !steps.is_empty() {
+            let last = steps.len() - 1
+            let (at, next) = steps[last]
+            if next == 0 { count += 1; order[at] = count; low[at] = count; open[at] = true; path.push(at) }
+            if next < m.out_edges[at].len() {
+                steps[last] = (at, next + 1)
+                let to = m.target_of(m.out_edges[at][next])
+                if order[to] == 0 { steps.push((to, 0)) } else if open[to] { low[at] = std.num.min(low[at], order[to]) }
+                continue
+            }
+            steps.truncate(last)
+            if last > 0 { let up = steps[last - 1].0; low[up] = std.num.min(low[up], low[at]) }
+            if low[at] == order[at] {
+                let from = path.len() - 1
+                while path[from] != at { from -= 1 }
+                if path.len() - from > 1 { let group = [path[i] for i in from..path.len()]; group.sort(); found.push(group) }
+                for i in from..path.len() { open[path[i]] = false }
+                path.truncate(from)
+            }
+        }
+    }
+    found.sort_by({ (a: Vec<u64>, b: Vec<u64>) -> Ordering => let first = b.len().cmp(a.len()); if first != .Equal { first } else { a[0].cmp(b[0]) } })
+    found
+}
+
+/// The shortest way from a file through its imports back to itself, without the file at the end. Empty when there is none.
+pub fn Model.circle(m: Model, start: u64) -> Vec<u64> {
+    let .Some(group) = m.circle_at[start] else { return [] }
+    let came: Map<u64, u64> = Map.new()
+    let frontier: Vec<u64> = [start]
+    while !frontier.is_empty() {
+        let next: Vec<u64> = []
+        for at in frontier {
+            for e in m.out_edges[at] {
+                let to = m.target_of(e)
+                if to == start {
+                    let back: Vec<u64> = [at]
+                    while back[back.len() - 1] != start { back.push(came.lookup(back[back.len() - 1]) ?? start) }
+                    return [back[back.len() - 1 - i] for i in 0..back.len()]
+                }
+                if m.circle_at[to] == Option.Some(group) && !came.contains(to) { came.insert(to, at); next.push(to) }
+            }
+        }
+        frontier = move next
+    }
+    []
+}
+
+/// Every group of files that import each other in a circle, in the form that is exported.
+pub fn Model.circle_report(m: Model) -> Circles {
+    Circles {
+        schemaVersion: SCHEMA_VERSION,
+        circles: [Circle { files: [m.graph.nodes[n].id.clone() for n in group], example: [m.graph.nodes[n].id.clone() for n in m.circle(group[0])] } for group in m.circles],
+    }
+}
+
+/// The file that a `possible` import may lead to.
+pub fn Model.possible_target(m: Model, loose: u64) -> Option<u64> {
+    if m.graph.looseImports[loose].target is .Some(id) { m.by_path.lookup(path_of_id(id)) } else { .None }
 }
 
 pub fn Model.find(m: Model, path: str) -> Option<u64> { m.by_path.lookup(path) }

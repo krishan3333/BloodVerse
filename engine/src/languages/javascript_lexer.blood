@@ -324,6 +324,11 @@ pub fn lex_js(s: [u8], jsx: bool) -> Lexed {
             .Children => lex_children(s, mut x)
         }
     }
+    finish(move x)
+}
+
+/// The tokens, after closing every bracket that the file left open.
+fn finish(move x: Lex) -> Lexed {
     if !x.opens.is_empty() {
         let end = x.toks.len()
         let lost = x.toks[x.opens[x.opens.len() - 1]]

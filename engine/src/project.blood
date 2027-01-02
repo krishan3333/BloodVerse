@@ -18,8 +18,6 @@ pub struct Session {
 /// A finished scan. `graph` is `.None` when nothing changed since the one before.
 pub struct Update { pub graph: Option<Graph>, pub changes: Changes, pub git_reason: str, pub milliseconds: u64 }
 
-const BLOOD_REASON: str = "Top-level declarations only. BloodVerse does not read imports from Blood files."
-
 pub fn open_session(root: str, limits: Limits, env: Vec<(str, str)>) -> Session needs { std.sys.Fs } fails { std.sys.IoError } {
     let full = std.sys.Fs.resolve(root)?
     if std.sys.Fs.lstat(full)?.kind != .Dir { fail std.sys.IoError { kind: .NotDir, path: root.clone() } }
@@ -42,11 +40,12 @@ fn compare_prints(before: Map<str, str>, files: Vec<FileEntry>) -> Changes {
     out
 }
 
-fn facts_of(r: Resolver, f: FileEntry, known: Map<str, Cached>) -> Option<FileFacts> {
-    let .Some(k) = known.get_view(f.path) else { return .None }
-    let facts = link(r, f.path, k.parsed)
-    if f.language == "blood" { facts.analysis = "outline"; facts.reason = .Some(BLOOD_REASON) }
-    .Some(facts)
+/// Matches what every file says to the other files of the scan.
+fn link_files(root: str, inv: Inventory, known: Map<str, Cached>) -> Vec<FileFacts> needs { std.sys.Fs } {
+    let linker = load_linker(root, inv, known)
+    let facts: Vec<FileFacts> = []
+    for f in inv.files { if known.get_view(f.path) is .Some(k) { facts.push(linker.link(f.path, f.language, k.parsed)) } }
+    facts
 }
 
 /// A short text that changes whenever a scan or Git would give a different graph.
@@ -78,11 +77,7 @@ pub fn Session.refresh(mut p: Session) -> Update
     if now == p.last {
         return Update { graph: .None, changes, git_reason: git.reason.clone(), milliseconds: elapsed_ms(started) }
     }
-    let resolver = load_resolver(p.root, inventory)
-    let facts: Vec<FileFacts> = []
-    for f in inventory.files {
-        if move facts_of(resolver, f, p.known) is .Some(found) { facts.push(move found) }
-    }
+    let facts = link_files(p.root, inventory, p.known)
     let first = p.revision == 0
     p.revision += 1
     p.prints = Map.new()

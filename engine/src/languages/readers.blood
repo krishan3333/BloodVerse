@@ -1,0 +1,66 @@
+namespace bloodverse
+
+// Which languages are read, and by what. To add one, write a reader and a linker and name them in the four functions here.
+
+/// An import as written. `literal` is false when the path is worked out while the program runs. `scope` is what else
+/// its language needs to follow it: the name taken from a Python module, or the module that a Rust path starts in.
+pub struct RawImport { specifier: str, line: u64, form: str, literal: bool = true, scope: str = "" }
+
+/// A name that a file mentions without an import. `space` is an index into `Parsed.spaces`.
+pub struct Use { name: str, line: u32, space: u32 = 0 }
+
+/// What one file says by itself, before it is matched to other files.
+pub struct Parsed {
+    symbols: Vec<SymbolFact>,
+    imports: Vec<RawImport>,
+    diagnostics: Vec<Diagnostic>,
+    /// Names that other files can mention, and the namespaces or package that this file belongs to.
+    names: Vec<str> = [],
+    spaces: Vec<str> = [],
+    uses: Vec<Use> = [],
+}
+
+const MAX_DIAGNOSTICS: u64 = 20
+
+fn diagnostics_of(path: str, problems: Vec<Problem>) -> Vec<Diagnostic> {
+    [Diagnostic { path: path.clone(), line: .Some(problems[i].line), severity: "error", source: "bloodverse", message: problems[i].message.clone() }
+        for i in 0..std.num.min(problems.len(), MAX_DIAGNOSTICS)]
+}
+
+pub fn is_analysed(language: str) -> bool { is_one_of(language, ["javascript", "typescript", "blood"]) }
+
+/// What is not read, for a language with a reader.
+fn limits_of(language: str) -> str {
+    match language {
+        "blood" => "Found through qualified names, and through plain names in the same namespace. Methods called on a value are not followed."
+        _ => ""
+    }
+}
+
+pub fn read_code(path: str, language: str, data: [u8]) -> Parsed {
+    match language {
+        "blood" => read_blood(path, data)
+        _ => parse_module(path, data)
+    }
+}
+
+/// Everything that is needed to match names and imports to files.
+pub struct Linker { javascript: Resolver, blood: BloodLinks }
+
+/// `root` is the folder on disk that `inv` describes, and `known` holds what its files say.
+pub fn load_linker(root: str, inv: Inventory, known: Map<str, Cached>) -> Linker needs { std.sys.Fs } {
+    Linker { javascript: load_resolver(root, inv), blood: load_blood(inv, known) }
+}
+
+/// The facts of one file, with what it mentions matched to other files.
+pub fn Linker.link(l: Linker, path: str, language: str, p: Parsed) -> FileFacts {
+    let (imports, package) = match language {
+        "blood" => l.blood.link(path, p)
+        _ => (link_modules(l.javascript, path, p), "")
+    }
+    let why = limits_of(language)
+    FileFacts {
+        path: path.clone(), analysis: "outline-imports", reason: if why.is_empty() { .None } else { .Some(why) },
+        package: if package.is_empty() { .None } else { .Some(package) }, symbols: p.symbols.clone(), imports, diagnostics: p.diagnostics.clone(),
+    }
+}

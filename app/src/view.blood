@@ -436,6 +436,8 @@ fn draw_overview(s: State, w: World, mut v: ui.View<Msg>) {
     }
     draw_shares(s, w, mut v)
     fact(mut v, "outside", "Packages", "${plural(g.stats.externalImports, "import", "imports")} from outside")
+    if g.stats.unresolvedImports > 0 { fact(mut v, "lost", "Not found", plural(g.stats.unresolvedImports, "import or name", "imports and names"), AMBER) }
+    if !w.model.circles.is_empty() { fact(mut v, "circles", "Circles", "${w.model.circles.len()} possible, the largest of ${w.model.circles[0].len()} files", AMBER) }
     if g.stats.unresolvedImports > 0 { fact(mut v, "lost", "Not found", plural(g.stats.unresolvedImports, "import", "imports"), AMBER) }
     if !g.diagnostics.is_empty() { fact(mut v, "bad", "Problems", plural(g.diagnostics.len(), "problem", "problems"), FAULT) }
     fact(mut v, "git", "Git", git_text(w))
@@ -534,12 +536,13 @@ fn draw_file(s: State, w: World, at: u64, mut v: ui.View<Msg>) {
         let tight = s.right_w() < 340.0
         tile(s, mut v, "in", direct, if tight { "importers" } else { "imported by" }, INCOMING)
         tile(s, mut v, "far", further, if tight { "indirect" } else { "also affected" })
-        tile(s, mut v, "out", outs.len() + w.model.loose[at].len(), "imports", ACCENT)
+        tile(s, mut v, "out", outs.len(), "imports", ACCENT)
     }
     v.spacer("air1", .Fill, .Fixed(3.0))
     fact(mut v, "lang", "Language", language_label(language_of(n)))
     fact(mut v, "size", "Size", "${if n.loc is .Some(c) { "${plural(c, "line", "lines")}, " } else { "" }}${size_text(n.bytes ?? 0)}")
     let mark = w.marks[at]
+    if n.package is .Some(name) { fact(mut v, "package", "Package", name) }
     let status = git_of(n)
     if !status.is_empty() && status != "clean" { fact(mut v, "git", "Git", "${mark.glyph()} $status", mark.ink()) }
     fact(mut v, "how", "Analysis", match n.analysis.clone() ?? "" { "outline-imports" => "Outline and imports", "outline" => "Outline only", _ => "Size and language only" })
@@ -568,21 +571,44 @@ fn draw_file(s: State, w: World, at: u64, mut v: ui.View<Msg>) {
         more(s, mut v, "more-far", further)
     }
 
-    let loose = w.model.loose[at]
-    if outs.len() + loose.len() > 0 {
-        heading(mut v, "h-out", "IMPORTS  ${outs.len() + loose.len()}", ACCENT)
+    let circle = w.model.circle(at)
+    if !circle.is_empty() {
+        heading(mut v, "h-circle", "POSSIBLE CIRCLE  ${circle.len()} files", AMBER)
+        for i in 0..limit(s, circle.len()) {
+            let next = circle[(i + 1) % circle.len()]
+            link_row(mut v, "circle", i, g.nodes[circle[i]].path, "needs ${g.nodes[next].name}", TEXT, .Select { node: circle[i] })
+        }
+        more(s, mut v, "more-circle", circle.len())
+    }
+
+    if !outs.is_empty() {
+        heading(mut v, "h-out", "IMPORTS  ${outs.len()}", ACCENT)
         for i in 0..limit(s, outs.len()) {
             let e = g.edges[outs[i]]
             let to = w.model.target_of(outs[i])
             link_row(mut v, "out", i, g.nodes[to].path, "${e.evidence.form}, line ${e.evidence.line}", ACCENT, .Select { node: to })
         }
         more(s, mut v, "more-out", outs.len())
-        for i in 0..limit(s, loose.len()) {
-            let e = g.looseImports[loose[i]]
-            let note = match e.outcome { "external" => "package", "unresolved" => "not found", _ => "worked out when it runs" }
-            plain_row(mut v, "loose", i, e.specifier, "$note, line ${e.line}", if e.outcome == "unresolved" { AMBER } else { TEXT })
+    }
+
+    // What is certain is above this line. Nothing below it is drawn as a cable or counted as an impact.
+    let unsure = [i for i in w.model.loose[at] if g.looseImports[i].outcome != "external"]
+    if !unsure.is_empty() {
+        heading(mut v, "h-unsure", "NOT CONFIRMED  ${unsure.len()}", AMBER)
+        for i in 0..limit(s, unsure.len()) {
+            let e = g.looseImports[unsure[i]]
+            let note = match e.outcome { "possible" => "possibly", "ambiguous" => "declared in several files", "unresolved" => "not found", _ => "worked out when it runs" }
+            if w.model.possible_target(unsure[i]) is .Some(to) {
+                link_row(mut v, "unsure", i, e.specifier, "$note ${g.nodes[to].name}, line ${e.line}", TEXT, .Select { node: to })
+            } else { plain_row(mut v, "unsure", i, e.specifier, "$note, line ${e.line}", if e.outcome == "unresolved" { AMBER } else { TEXT }) }
         }
-        more(s, mut v, "more-loose", loose.len())
+        more(s, mut v, "more-unsure", unsure.len())
+    }
+    let outside = [i for i in w.model.loose[at] if g.looseImports[i].outcome == "external"]
+    if !outside.is_empty() {
+        heading(mut v, "h-outside", "FROM OUTSIDE THIS FOLDER  ${outside.len()}", MUTED)
+        for i in 0..limit(s, outside.len()) { let e = g.looseImports[outside[i]]; plain_row(mut v, "outside", i, e.specifier, "line ${e.line}", TEXT) }
+        more(s, mut v, "more-outside", outside.len())
     }
 
     if !n.symbols.is_empty() {

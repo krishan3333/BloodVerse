@@ -92,6 +92,7 @@ pub fn build_graph(req: GraphRequest) -> Graph fails { EngineError } {
         if facts.lookup(f.path) is .Some(i) {
             n.analysis = .Some(req.facts[i].analysis.clone())
             n.analysisReason = req.facts[i].reason.clone()
+            n.package = req.facts[i].package.clone()
             n.symbols = req.facts[i].symbols.clone()
         }
         nodes.push(n)
@@ -121,9 +122,10 @@ pub fn build_graph(req: GraphRequest) -> Graph fails { EngineError } {
             }
             // A "resolved" target that is not a scanned file is never trusted as an edge.
             let outcome = if m.outcome == "resolved" { "unresolved" } else { m.outcome.clone() }
-            if outcome == "external" { external += 1 } else { unresolved += 1 }
+            if outcome == "external" { external += 1 } else if outcome != "possible" { unresolved += 1 }
             loose.push(LooseImport {
                 source: source.clone(), specifier: m.specifier.clone(), line: m.line, form: m.form.clone(), outcome,
+                target: if m.outcome == "possible" && files.contains(target) { .Some(file_id(target)) } else { .None },
             })
         }
     }

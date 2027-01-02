@@ -1,0 +1,195 @@
+namespace bloodverse
+
+// Finds the file that declares a name in Blood. A package declares each name once, so an answer is exact. A package can
+// only be reached when the manifest lists it, and `package.blood` and `workspace.blood` are read as text, like the rest.
+
+pub struct BloodPackage {
+    folder: str,
+    name: str,
+    /// Packages with the same text here belong to one workspace.
+    workspace: str,
+    /// Packages in the scan that this one may use, and names of ones that are not in the scan.
+    deps: Vec<u64> = [],
+    outside: Vec<str> = [],
+    /// Every declared name, with an index into `BloodLinks.files`.
+    names: Map<str, u64>,
+    /// Names that several files declare, such as one for each system.
+    shared: Set<str>,
+    spaces: Set<str>,
+    /// The first parts of all names.
+    roots: Set<str>,
+    /// Names of methods such as `total` of `shop.Cart.total`. Several with one name lead to `SEVERAL`.
+    methods: Map<str, u64>,
+}
+
+const SEVERAL: u64 = 18446744073709551615
+
+pub struct BloodLinks { packages: Vec<BloodPackage>, homes: Map<str, u64>, files: Vec<str> }
+
+fn first_part(name: str) -> str { name[0..name.find(".") ?? name.len()].clone() }
+
+/// Whether a path matches a pattern of `members`, where `*` stands for one folder and `**` for any number.
+fn matches_member(pattern: [str], path: [str]) -> bool {
+    if pattern.len() == 0 { return path.len() == 0 }
+    if pattern[0] == "**" {
+        for i in 0..path.len() + 1 { if matches_member(pattern[1..pattern.len()], path[i..path.len()]) { return true } }
+        return false
+    }
+    path.len() > 0 && (pattern[0] == "*" || pattern[0] == path[0]) && matches_member(pattern[1..pattern.len()], path[1..path.len()])
+}
+
+fn parts_of(path: str) -> Vec<str> { [p.clone() for p in path.split("/") if !p.is_empty() && p != "."] }
+
+/// The folder of the nearest workspace that lists the package in `folder`. A package that none lists stands alone.
+fn workspace_of(folder: str, workspaces: Map<str, Vec<str>>) -> str {
+    let .Some(at) = nearest(workspaces, folder) else { return "$folder/alone" }
+    let rest = if at.is_empty() { folder.clone() } else if at == folder { "" } else { folder[at.len() + 1..folder.len()].clone() }
+    for pattern in workspaces.lookup(at) ?? [] { if matches_member(parts_of(pattern), parts_of(rest)) { return at.clone() } }
+    "$folder/alone"
+}
+
+pub fn load_blood(inv: Inventory, known: Map<str, Cached>) -> BloodLinks {
+    let l = BloodLinks { packages: [], homes: Map.new(), files: [] }
+    let workspaces: Map<str, Vec<str>> = Map.new()
+    for f in inv.files { if f.name == "workspace.blood" { if known.get_view(f.path) is .Some(k) { workspaces.insert(f.parent.clone(), k.parsed.names.clone()) } } }
+    for f in inv.files {
+        if f.name != "package.blood" { continue }
+        let .Some(k) = known.get_view(f.path) else { continue }
+        if k.parsed.names.is_empty() { continue }
+        l.homes.insert(f.parent.clone(), l.packages.len())
+        l.packages.push(BloodPackage {
+            folder: f.parent.clone(), name: k.parsed.names[0].clone(), workspace: workspace_of(f.parent, workspaces), names: Map.new(), shared: Set.new(), spaces: Set.new(), roots: Set.new(), methods: Map.new(),
+        })
+    }
+    if l.packages.is_empty() { return l }
+    let by_name: Map<str, u64> = Map.new()
+    for i in 0..l.packages.len() { by_name.insert("${l.packages[i].workspace}\0${l.packages[i].name}", i) }
+    for i in 0..l.packages.len() {
+        let .Some(k) = known.get_view(child_path(l.packages[i].folder, "package.blood")) else { continue }
+        let wanted = [(d.specifier.clone(), d.scope.clone()) for d in k.parsed.imports]
+        wanted.push(("std", ""))
+        for w in wanted {
+            let found = by_name.lookup("${l.packages[i].workspace}\0${w.0}")
+            if !w.1.is_empty() { if join_inside(l.packages[i].folder, w.1) is .Some(at) { if l.homes.lookup(at) is .Some(hit) { found = .Some(hit) } } }
+            if found is .Some(hit) { if hit != i { l.packages[i].deps.push(hit) } } else { l.packages[i].outside.push(w.0.clone()) }
+        }
+    }
+    for f in inv.files {
+        if f.language != "blood" || f.name == "package.blood" || f.name == "workspace.blood" { continue }
+        let .Some(home) = nearest(l.homes, f.parent) else { continue }
+        let .Some(k) = known.get_view(f.path) else { continue }
+        let at = l.homes.lookup(home) ?? 0
+        let me = l.files.len()
+        l.files.push(f.path.clone())
+        for n in k.parsed.names {
+            if l.packages[at].names.lookup(n) is .Some(other) { if other != me { let _ = l.packages[at].shared.insert(n.clone()) } } else { l.packages[at].names.insert(n.clone(), me) }
+            let _ = l.packages[at].roots.insert(first_part(n))
+            if is_method(n) {
+                let method = n[(std.text.rfind(n, ".") ?? 0) + 1..n.len()].clone()
+                let other = l.packages[at].methods.lookup(method) ?? me
+                l.packages[at].methods.insert(method, if other == me { me } else { SEVERAL })
+            }
+        }
+        for space in k.parsed.spaces { if !space.is_empty() { let _ = l.packages[at].spaces.insert(space.clone()) } }
+    }
+    l
+}
+
+/// Whether the part of a name before its last one is a type, as in `shop.Cart.total`.
+fn is_method(name: str) -> bool {
+    let dot = std.text.rfind(name, ".") ?? return false
+    let start = try { std.text.rfind(name[0..dot], ".")? + 1 } catch { NotFound => 0u64 }
+    start < dot && name.byte(start) >= 'A' && name.byte(start) <= 'Z'
+}
+
+/// What a name leads to in one package: its declaration, with the part of the name that was found.
+fn find_declared(p: BloodPackage, name: str, least: u64) -> Option<(u64, u64)> {
+    let end = name.len()
+    while end > least {
+        if p.names.lookup(name[0..end]) is .Some(at) { return .Some((at, end)) }
+        end = std.text.rfind(name[0..end], ".") ?? 0
+    }
+    .None
+}
+
+/// The namespace part of a name from another package: `std.sys` of `std.sys.Fs.read`.
+fn outside_part(name: str) -> str {
+    let end: u64 = 0
+    let parts = name.split(".")
+    for i in 0..parts.len() {
+        if i > 0 && (i + 1 == parts.len() || (parts[i].len() > 0 && parts[i].byte(0) >= 'A' && parts[i].byte(0) <= 'Z')) { break }
+        end += parts[i].len() + (if i > 0 { 1 } else { 0 })
+    }
+    name[0..end].clone()
+}
+
+priv struct Links { me: str, facts: Vec<ImportFact>, seen: Set<str> }
+
+fn push_link(mut out: Links, name: str, line: u64, outcome: str, target: str) {
+    if target == out.me { return }
+    // One line for each file, package or missing name is enough, and the first one is kept.
+    if !out.seen.insert("$outcome ${if target.is_empty() { name } else { target }}") { return }
+    if outcome == "possible" && out.seen.contains("resolved $target") { return }
+    out.facts.push(ImportFact { specifier: name.clone(), line, form: "use", outcome: outcome.clone(), target: if target.is_empty() { .None } else { .Some(target.clone()) } })
+}
+
+fn link_name(l: BloodLinks, p: BloodPackage, mine: Set<str>, space: str, u: Use, mut out: Links) {
+    let line = u.line.to_u64()
+    let hit: Option<(u64, u64, u64)> = .None
+    let full = if space.is_empty() { u.name.clone() } else { "$space.${u.name}" }
+    if find_declared(p, full, space.len()) is .Some(f) { hit = .Some((f.0, f.1, l.packages.len())) } else if u.name.contains(".") {
+        full = u.name.clone()
+        let root = first_part(full)
+        if p.roots.contains(root) { if find_declared(p, full, 0) is .Some(f) { hit = .Some((f.0, f.1, l.packages.len())) } }
+        if hit.is_none() { for d in p.deps { if l.packages[d].roots.contains(root) { if find_declared(l.packages[d], full, 0) is .Some(f) { hit = .Some((f.0, f.1, d)); break } } } }
+    }
+    if hit is .Some(h) {
+        let found = full[0..h.1].clone()
+        let several = if h.2 < l.packages.len() { l.packages[h.2].shared.contains(found) } else { p.shared.contains(found) }
+        if !several { push_link(mut out, u.name, line, "resolved", l.files[h.0]) } else if !mine.contains(found) { push_link(mut out, found, line, "ambiguous", "") }
+        return
+    }
+    if !u.name.contains(".") { return }
+    for name in p.outside { if u.name.starts_with("$name.") { push_link(mut out, outside_part(u.name), line, "external", ""); return } }
+    let space_part = outside_part(u.name)
+    let known = p.spaces.contains(space_part)
+    for d in p.deps { if l.packages[d].spaces.contains(space_part) { known = true } }
+    if known { push_link(mut out, u.name, line, "unresolved", "") }
+}
+
+/// Names of methods that the standard library gives its own types. A call to one of them says nothing about other types.
+const COMMON_METHODS: [str; 74] = [
+    "abs", "add", "all", "any", "append", "at", "byte", "bytes", "capacity", "ceil", "clamp", "clear", "clone", "close", "cmp", "contains", "count", "drain",
+    "ends_with", "entries", "eq", "extend", "fill", "filter", "find", "finish", "first", "floor", "get", "get_cloned", "get_view", "hash", "insert", "is_empty",
+    "is_none", "is_some", "items_view", "join", "keys", "keys_view", "last", "len", "lines", "lock", "lookup", "map", "max", "min", "next", "pick", "pop", "push",
+    "read", "recv", "release", "remove", "replace", "reserve", "reset", "round", "send", "set", "show", "sort", "sort_by", "split", "starts_with", "take", "trim",
+    "truncate", "update", "values", "view_of", "write",
+]
+
+/// A method called on a value. When only one type in reach has a method of that name, it may be the one that is meant.
+fn link_method(l: BloodLinks, p: BloodPackage, u: Use, mut out: Links) {
+    let name = u.name[1..u.name.len()].clone()
+    if name.starts_with("to_") || is_one_of(name, COMMON_METHODS) { return }
+    let found = p.methods.lookup(name)
+    for d in p.deps { if l.packages[d].methods.lookup(name) is .Some(at) { found = .Some(if found.is_some() { SEVERAL } else { at }) } }
+    if found is .Some(at) { if at != SEVERAL { push_link(mut out, u.name, u.line.to_u64(), "possible", l.files[at]) } }
+}
+
+/// What a file mentions, and the name of its package.
+pub fn BloodLinks.link(l: BloodLinks, path: str, parsed: Parsed) -> (Vec<ImportFact>, str) {
+    let out = Links { me: path.clone(), facts: [], seen: Set.new() }
+    let .Some(home) = nearest(l.homes, parent_of(path)) else { return ([], "") }
+    let at = l.homes.lookup(home) ?? 0
+    let p = l.packages[at]
+    for d in parsed.imports {
+        // A manifest: each dependency leads to the manifest of that package.
+        let target = ""
+        for k in p.deps { if l.packages[k].name == d.specifier { target = child_path(l.packages[k].folder, "package.blood") } }
+        out.facts.push(ImportFact { specifier: d.specifier.clone(), line: d.line, form: "package", outcome: if target.is_empty() { "external" } else { "resolved" }, target: if target.is_empty() { .None } else { .Some(target) } })
+    }
+    let mine: Set<str> = Set.new()
+    for n in parsed.names { let _ = mine.insert(n.clone()) }
+    for u in parsed.uses { if !u.name.starts_with(".") { link_name(l, p, mine, parsed.spaces[u.space.to_u64()], u, mut out) } }
+    for u in parsed.uses { if u.name.starts_with(".") { link_method(l, p, u, mut out) } }
+    (out.facts.clone(), p.name.clone())
+}

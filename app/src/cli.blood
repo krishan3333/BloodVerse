@@ -3,7 +3,7 @@ namespace app.cli
 @derive(Copy, std.Show)
 enum CliError { Usage, UnknownFile }
 
-const USAGE: str = "usage: bloodverse-cli scan FOLDER [--max-files N] | impact FOLDER FILE | --version"
+const USAGE: str = "usage: bloodverse-cli scan FOLDER [--max-files N] | impact FOLDER FILE | cycles FOLDER | --version"
 
 fn limits_from(args: Vec<str>) -> bloodverse.Limits fails { CliError } {
     let limits = bloodverse.Limits {}
@@ -34,6 +34,7 @@ fn run(args: Vec<str>) -> str
         let .Some(at) = m.find(args[2]) else { fail .UnknownFile }
         return std.json.encode(m.impact(at))
     }
+    if args[0] == "cycles" { return std.json.encode(bloodverse.Model.from_graph(first_graph(args[1], limits)?).circle_report()) }
     fail .Usage
 }
 

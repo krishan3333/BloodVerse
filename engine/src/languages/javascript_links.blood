@@ -312,8 +312,8 @@ pub fn Resolver.resolve(r: Resolver, from: str, text: str) -> Target {
     if aliased { .Unresolved } else { .External }
 }
 
-/// The facts of one file, with its imports matched to other files.
-pub fn link(r: Resolver, path: str, p: Parsed) -> FileFacts {
+/// The imports of one file, matched to other files.
+pub fn link_modules(r: Resolver, path: str, p: Parsed) -> Vec<ImportFact> {
     let imports: Vec<ImportFact> = []
     for i in p.imports {
         let fact = ImportFact { specifier: i.specifier.clone(), line: i.line, form: i.form.clone(), outcome: "nonliteral" }
@@ -326,5 +326,5 @@ pub fn link(r: Resolver, path: str, p: Parsed) -> FileFacts {
         }
         imports.push(fact)
     }
-    FileFacts { path: path.clone(), analysis: "outline-imports", symbols: p.symbols.clone(), imports, diagnostics: p.diagnostics.clone() }
+    imports
 }

@@ -6,8 +6,8 @@ Two Blood packages in one workspace:
 - `app/` is the window (`app.main`), the command line (`app.cli.main`) and the benchmark (`app.bench.main`).
 
 ```text
-folder ──> scan ──> jsts / blood_outline ──> resolve ──> graph ──> model ──> layout ──> mesh ──> window
-             └────> git ─────────────────────────────────┘
+folder ──> scan ──> readers ──> linkers ──> graph ──> model ──> layout ──> mesh ──> window
+             └────> git ─────────────────────┘
 ```
 
 ## Core
@@ -16,12 +16,15 @@ folder ──> scan ──> jsts / blood_outline ──> resolve ──> graph �
 | --- | --- |
 | `scan.blood` | Walks the folder, applies ignore rules and limits, reads files in parallel. Unchanged files keep their earlier analysis |
 | `policy.blood` | Which folders are left out, which names look secret, which paths are safe |
-| `jslex.blood`, `jsts.blood` | Read JavaScript and TypeScript: tokens, outline, imports |
-| `blood_outline.blood` | Reads top-level Blood declarations as text. The compiler is never run on an opened folder |
-| `resolve.blood` | Turns an import into a file: relative paths, `tsconfig` and `jsconfig` (`extends`, `references`, `baseUrl`, `paths`), and the `imports`, `exports` and entry fields of `package.json` |
+| `languages/readers.blood` | The list of languages that are read, and the types that every reader and linker share |
+| `languages/lexer.blood` | The lexer that Blood, Rust, Go and Python share |
+| `languages/javascript_lexer.blood`, `javascript.blood` | Read JavaScript and TypeScript: tokens, outline, imports |
+| `languages/blood.blood` | Reads Blood declarations, the names a file mentions, and both kinds of manifest. The compiler is never run on an opened folder |
+| `languages/blood_links.blood` | Finds the file that declares a Blood name, through packages, `deps` and workspaces |
+| `languages/javascript_links.blood` | Turns an import into a file: relative paths, `tsconfig` and `jsconfig` (`extends`, `references`, `baseUrl`, `paths`), and the `imports`, `exports` and entry fields of `package.json` |
 | `git.blood` | Runs `git status` safely and reads the answer |
 | `graph.blood`, `protocol.blood` | Build the graph and define its JSON form |
-| `model.blood` | The graph with lookups, and what a file reaches through its importers |
+| `model.blood` | The graph with lookups, what a file reaches through its importers, and circles of imports |
 | `layout.blood` | Places folders as nested blocks that never overlap |
 | `camera.blood` | Perspective, picking and drawing order |
 | `project.blood` | One open folder: `refresh` scans again and says what changed |
@@ -69,10 +72,23 @@ building that stands for it, and stays in the list and the search.
 
 **Commits.** `.git` is not watched. The worker looks at three of its files about once a second instead.
 
+**Confirmed or not.** Only a link that the text proves becomes an edge, with a cable and a part in the impact. Everything
+else is a `looseImports` entry with one of these outcomes:
+
+| Outcome | Means |
+| --- | --- |
+| `external` | Something outside the opened folder |
+| `unresolved` | It should be here, but nothing declares it |
+| `ambiguous` | Several files declare it, such as one for each system |
+| `possible` | A method called on a value. One type in reach has such a method, but the type of the value is not known |
+| `nonliteral` | The path is worked out while the program runs |
+
 ## Adding a language
 
 1. Name its extensions in `language.blood`, and give it a colour and label in `app/src/theme.blood`.
-2. Write a reader that returns `Parsed { symbols, imports, diagnostics }`. It must survive any bytes.
-3. Call it where `scan.blood` picks a reader.
-4. If it has imports, resolve them in `resolve.blood`.
-5. Add tests: a typical file, broken code, and random bytes.
+2. Write a reader in `languages/`. It returns `Parsed`, sees one file, and must survive any bytes. `lex_source` may already
+   have the tokens you need.
+3. If it has imports, write a linker beside it. It is built once from all files of a scan, and turns each import into an
+   `ImportFact`. Say `resolved` only when the text proves it.
+4. Name both in the functions of `languages/readers.blood`, and write in `limits_of` what is not read.
+5. Add tests: a typical project, broken code, and random bytes.

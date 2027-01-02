@@ -16,7 +16,10 @@
 - Path names must match in upper and lower case.
 
 **Blood**
-- Only top-level declarations are listed. Uses between Blood files are not shown.
+- Files are linked through qualified names, and through plain names of the same namespace. A method called on a value, as in
+  `cart.total()`, is not followed, because that needs types. It is listed as possible when only one type in reach has it.
+- Code that the compiler makes, such as from `@derive`, is not seen, so names from it are listed as not found.
+- Names that are always there, such as `Vec`, are not linked to the standard library.
 
 **Git and ignored files**
 - `.gitignore` files in parent folders, `.git/info/exclude` and the global ignore file are not read.
